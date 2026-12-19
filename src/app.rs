@@ -421,17 +421,6 @@ struct ArtistMetadataRead {
     has_counts: bool,
 }
 
-/// MilkDrop edge to edge, what it replaced, and its controls.
-#[derive(Clone, Copy)]
-struct Immersive {
-    /// Whether MilkDrop was behind the lyrics before; it goes back to that.
-    backdrop_was: bool,
-    /// A frame has arrived, so the lyrics, cover and bars have gone.
-    showing: bool,
-    /// Until when the controls show, on the input clock.
-    controls_until: f64,
-}
-
 pub struct App {
     pub dirs: AppDirs,
     pub(crate) storage_usage: crate::storage::Usage,
@@ -809,20 +798,6 @@ pub struct App {
     /// Where the open dialog drew itself, so its own layout can be held
     /// to the window it has to fit inside.
     pub dialog_rect: Option<egui::Rect>,
-    /// Where the MilkDrop window last was, as it reported, for restoring it.
-    pub milkdrop_pos: Option<[f32; 2]>,
-    /// The MilkDrop child process; `None` until it is first opened. Its
-    /// `Drop` stops the child when the app does.
-    #[cfg(feature = "milkdrop")]
-    milkdrop_host: Option<crate::milkdrop::host::Host>,
-    /// MilkDrop's frames behind full screen lyrics.
-    #[cfg(feature = "milkdrop")]
-    milkdrop_pane: Option<crate::milkdrop::pane::Stream>,
-    /// What fills full screen lyrics: MilkDrop rather than the cover's art.
-    /// Follows `settings.lyrics_milkdrop` outside immersive mode.
-    milkdrop_backdrop: bool,
-    /// Full screen lyrics stepped aside for MilkDrop alone. Not remembered.
-    immersive: Option<Immersive>,
     last_eviction: Instant,
     /// A pass ran since the last eviction, so the next one may let go of
     /// something: it is due `EVICT_EVERY` after the last. With nothing
@@ -1008,11 +983,8 @@ pub struct App {
     held_update: Option<HeldUpdate>,
     pub(crate) audio_tap: std::sync::Arc<crate::vis::AudioTap>,
     eq: crate::eq::SharedEq,
-    pub(crate) milkdrop_presets: crate::milkdrop::Presets,
     #[cfg(feature = "demo")]
     pub(crate) demo_settings_filter: Option<String>,
-    #[cfg(all(feature = "demo", feature = "milkdrop"))]
-    pub(crate) demo_sounding: bool,
     /// The spectrum behind the player bar, when that is chosen.
     pub player_bar_analyser: crate::vis::WideAnalyser,
     /// The window's pixels per point when it last drew, so artwork chosen
@@ -1078,7 +1050,7 @@ impl fastframe_shell::Resident for App {
             // wait ends.
             Headless::WaitFor(fastframe_shell::HEADLESS_TICK)
         } else {
-            self.headless_wait()
+            Headless::Wait
         }
     }
 
@@ -1217,7 +1189,6 @@ fn link_recording(
 
 impl App {
     pub fn new(waker: &Waker, dirs: AppDirs, mut settings: Settings, options: AppOptions) -> Self {
-        let milkdrop_backdrop = settings.lyrics_milkdrop;
         // The legacy password file has no endpoint of its own. Keep the old
         // settings beside it until migration binds that password in the store.
         settings.proxy_password_legacy |= dirs.proxy_secret_file().try_exists().unwrap_or(true);
@@ -1536,13 +1507,6 @@ impl App {
             },
             session_lyrics_fullscreen_from: session.lyrics_fullscreen_from,
             dialog_rect: None,
-            milkdrop_pos: session.milkdrop_pos,
-            #[cfg(feature = "milkdrop")]
-            milkdrop_host: None,
-            #[cfg(feature = "milkdrop")]
-            milkdrop_pane: None,
-            milkdrop_backdrop,
-            immersive: None,
             last_eviction: Instant::now(),
             eviction_owed: false,
             #[cfg(test)]
@@ -1637,11 +1601,8 @@ impl App {
             held_update: None,
             audio_tap: tap,
             eq,
-            milkdrop_presets: crate::milkdrop::Presets::default(),
             #[cfg(feature = "demo")]
             demo_settings_filter: None,
-            #[cfg(all(feature = "demo", feature = "milkdrop"))]
-            demo_sounding: false,
             player_bar_analyser: crate::vis::WideAnalyser::default(),
             pixels_per_point: 1.0,
         };
@@ -1678,7 +1639,6 @@ impl App {
         self.backend.art().forget_textures();
         ctx.set_theme(self.theme_preference());
         self.applied_dark = None;
-        self.forget_milkdrop_texture();
         self.window_hidden = false;
         self.hide_intent = false;
         self.wants_show = false;
@@ -1722,17 +1682,9 @@ impl App {
         }
     }
 
-    fn forget_milkdrop_texture(&mut self) {
-        #[cfg(feature = "milkdrop")]
-        if let Some(stream) = &mut self.milkdrop_pane {
-            stream.forget_texture();
-        }
-    }
-
     /// The window is gone but the process stays: audio, the tray, and the
     /// media controls keep running until Show or Quit.
     pub fn window_gone(&mut self) {
-        self.forget_milkdrop_texture();
         self.window_hidden = true;
         self.hide_intent = false;
         self.wants_show = false;
@@ -4964,7 +4916,6 @@ impl App {
         } else {
             self.eviction_owed = true;
         }
-        self.poll_milkdrop_presets();
         self.retry_lyrics_when_due(Instant::now());
         if let Some(at) = self.lyrics_retry_at {
             ctx.request_repaint_after(at.saturating_duration_since(Instant::now()));
@@ -4988,242 +4939,6 @@ impl App {
         }
     }
 
-    fn poll_milkdrop_presets(&mut self) {
-        let fetched = self.milkdrop_presets.poll();
-        if let Some(fetched) = fetched {
-            match fetched {
-                Ok(count) => {
-                    self.toast(
-                        ngettext(
-                            self.locale,
-                            // Translators: {count} is the number of visualizer presets added.
-                            "Added {count} MilkDrop preset",
-                            "Added {count} MilkDrop presets",
-                            count as u32,
-                        )
-                        .replace("{count}", &count.to_string()),
-                    );
-                    // Restart the child so it loads the new preset list.
-                    #[cfg(feature = "milkdrop")]
-                    if let Some(host) = self.milkdrop_host.as_mut()
-                        && host.is_running()
-                    {
-                        host.close();
-                    }
-                    // A pane that found none starts now.
-                    #[cfg(feature = "milkdrop")]
-                    if let Some(stream) = &mut self.milkdrop_pane {
-                        stream.presets_arrived();
-                    }
-                }
-                Err(error) => self.toast_error(
-                    // Translators: {error} is an error message.
-                    gettext(self.locale, "Couldn't fetch presets: {error}")
-                        .replace("{error}", &error.to_string()),
-                ),
-            }
-        }
-    }
-
-    /// Syncs MilkDrop settings and receives window state and commands.
-    #[cfg(feature = "milkdrop")]
-    fn sync_milkdrop(&mut self, ctx: &egui::Context) {
-        let presets = self.dirs.milkdrop_dir();
-        let open = self.plain_milkdrop_wanted();
-        let size = self.settings.milkdrop_size;
-        let pos = self.milkdrop_pos;
-        let fullscreen = self.settings.milkdrop_fullscreen;
-        let fps = crate::power::milkdrop_fps(self.power.conditions(), self.settings.milkdrop_fps);
-        let seconds = self.settings.milkdrop_seconds;
-        let scale = self.settings.milkdrop_scale.max(1);
-        // Track metadata shown when the song changes.
-        let song = self.now_playing().filter(|now| !now.resuming).map(|now| {
-            // Title, artist, and album.
-            vec![
-                now.title.clone(),
-                now.subtitle.clone(),
-                now.album_name.clone(),
-            ]
-        });
-        if self.milkdrop_host.is_none() {
-            let tap = std::sync::Arc::clone(&self.audio_tap);
-            self.milkdrop_host = Some(crate::milkdrop::host::Host::new(tap));
-        }
-        let poll = {
-            let host = self.milkdrop_host.as_mut().expect("the host was just made");
-            if open {
-                if !host.is_running() {
-                    host.open(&presets, size, pos, fullscreen, fps, seconds, scale);
-                }
-                host.update(fps, seconds, scale);
-                host.song(song);
-            } else if host.is_running() {
-                host.close();
-            }
-            host.poll()
-        };
-        if poll.closed {
-            self.settings.milkdrop_open = false;
-            self.mark_settings_dirty();
-        }
-        if let Some(size) = poll.size
-            && self.settings.milkdrop_size != size
-        {
-            self.settings.milkdrop_size = size;
-            self.mark_settings_dirty();
-        }
-        if let Some(pos) = poll.pos {
-            self.milkdrop_pos = Some(pos);
-        }
-        for command in poll.commands {
-            self.milkdrop_command(&command);
-        }
-        if let Some(hz) = poll.screen_hz {
-            self.learn_screen_hz(hz);
-        }
-        // Poll the child while the main window is otherwise idle.
-        if self.settings.milkdrop_open {
-            ctx.request_repaint_after(std::time::Duration::from_millis(300));
-        }
-    }
-
-    /// Puts the demo in full screen lyrics with MilkDrop behind them.
-    #[cfg(feature = "demo")]
-    pub fn demo_lyrics_milkdrop(&mut self, milkdrop: bool) {
-        self.milkdrop_backdrop = milkdrop;
-        self.lyrics_fullscreen = Some(false);
-        self.show_lyrics_panel = true;
-    }
-
-    /// A first use has nothing to draw but the idle preset, which hardly
-    /// answers the music; the packs are fetched in the background and the
-    /// picture fills up on its own.
-    #[cfg(feature = "milkdrop")]
-    fn fetch_presets_if_none(&mut self, ctx: &egui::Context) {
-        let folder = self.dirs.milkdrop_dir();
-        if self.milkdrop_presets.downloading().is_none() && !crate::milkdrop::has_presets(&folder) {
-            self.milkdrop_presets
-                .download_missing(folder, ctx.clone(), self.applied_proxy.clone());
-            self.toast(gettext(self.locale, "Downloading MilkDrop preset packs"));
-        }
-    }
-
-    /// Whether MilkDrop has the whole window, past its first frame.
-    pub fn immersive(&self) -> bool {
-        self.immersive.is_some_and(|mode| mode.showing)
-    }
-
-    /// The first frame is in: the rest of the view may go. Until then it
-    /// stays, so a MilkDrop that cannot draw changes nothing.
-    pub fn immersive_arrived(&mut self) {
-        if let Some(mode) = &mut self.immersive {
-            mode.showing = true;
-        }
-    }
-
-    /// Whether immersive mode's controls show: the pointer moved within the
-    /// last few seconds. Moves them on, and says when to look again.
-    pub fn immersive_controls(&mut self, moved: bool, now: f64) -> Option<f64> {
-        const SHOWN_FOR: f64 = 3.0;
-        let mode = self.immersive.as_mut()?;
-        if moved {
-            mode.controls_until = now + SHOWN_FOR;
-        }
-        (now < mode.controls_until).then_some(mode.controls_until - now)
-    }
-
-    /// Everything back as it was, the backdrop included.
-    fn end_immersive(&mut self) {
-        if let Some(mode) = self.immersive.take() {
-            self.milkdrop_backdrop = mode.backdrop_was;
-        }
-    }
-
-    fn plain_milkdrop_wanted(&self) -> bool {
-        self.settings.milkdrop_open && !self.milkdrop_behind_lyrics()
-    }
-
-    /// Whether full screen lyrics want MilkDrop behind them.
-    pub fn milkdrop_behind_lyrics(&self) -> bool {
-        self.milkdrop_backdrop && self.lyrics_fullscreen.is_some()
-    }
-
-    /// MilkDrop's picture for a pane this many physical pixels big. Called
-    /// from drawing; see `milkdrop::pane::Stream::show`.
-    #[cfg(feature = "milkdrop")]
-    pub fn milkdrop_picture(
-        &mut self,
-        ctx: &egui::Context,
-        pixels: [f32; 2],
-    ) -> crate::milkdrop::pane::Picture {
-        let side = if self.milkdrop_behind_lyrics() {
-            crate::milkdrop::frames::FULL_SCREEN_SIDE
-        } else {
-            crate::milkdrop::frames::PANE_SIDE
-        };
-        let scale = self.settings.milkdrop_scale;
-        let tap = &self.audio_tap;
-        self.milkdrop_pane
-            .get_or_insert_with(|| crate::milkdrop::pane::Stream::new(std::sync::Arc::clone(tap)))
-            .show(ctx, pixels, scale, side)
-    }
-
-    /// Has the picture answer `picture`, whatever a child would.
-    #[cfg(all(test, feature = "milkdrop"))]
-    pub fn answer_milkdrop(&mut self, picture: crate::milkdrop::pane::Picture) {
-        let tap = &self.audio_tap;
-        self.milkdrop_pane
-            .get_or_insert_with(|| crate::milkdrop::pane::Stream::new(std::sync::Arc::clone(tap)))
-            .answer = Some(picture);
-    }
-
-    /// How bright MilkDrop's picture is, from 0 to 1.
-    #[cfg(feature = "milkdrop")]
-    pub fn milkdrop_glow(&self) -> f32 {
-        self.milkdrop_pane
-            .as_ref()
-            .map_or(0.0, crate::milkdrop::pane::Stream::glow)
-    }
-
-    /// Starts and stops the pane's child, and hands it the settings. A pane
-    /// just opened behind the lyrics fetches the preset packs
-    /// when there are none, as MilkDrop's own window does: without them the
-    /// pane would keep its bars until MilkDrop had been opened elsewhere.
-    #[cfg(feature = "milkdrop")]
-    fn sync_milkdrop_pane(&mut self, ctx: &egui::Context) {
-        if self
-            .milkdrop_pane
-            .as_mut()
-            .is_some_and(crate::milkdrop::pane::Stream::take_opened)
-        {
-            self.fetch_presets_if_none(ctx);
-        }
-        let fps = self.milkdrop_pane_fps();
-        let seconds = self.settings.milkdrop_seconds;
-        let presets = self.dirs.milkdrop_dir();
-        #[cfg(feature = "demo")]
-        if self.demo_sounding {
-            self.audio_tap.push(&crate::demo::demo_sound(), 1.0);
-        }
-        // Behind the lyrics the picture holds still with the music. Anywhere
-        // else it is a visualizer like the others, and they keep moving.
-        let frozen =
-            self.milkdrop_behind_lyrics() && !self.now_playing().is_some_and(|now| now.playing);
-        if let Some(stream) = &mut self.milkdrop_pane {
-            stream.tick(&presets, fps, seconds, frozen);
-        }
-    }
-
-    /// Cap the frame rate at what is worth copying between processes.
-    #[cfg(feature = "milkdrop")]
-    pub(crate) fn milkdrop_pane_fps(&self) -> u32 {
-        let rate = crate::power::milkdrop_fps(self.power.conditions(), self.settings.milkdrop_fps);
-        match rate {
-            0 => crate::milkdrop::DEFAULT_FPS,
-            rate => rate.min(crate::milkdrop::DEFAULT_FPS),
-        }
-    }
-
     /// How many frames a second the player bar's
     /// visualizers draw now, from the user's rate and the power budget;
     /// `None` draws none.
@@ -5233,53 +4948,6 @@ impl App {
             self.power.conditions(),
             self.settings.visualizer_fps,
         )
-    }
-
-    /// The screen rate the visualizers' frame-rate dial offers: the one
-    /// showing the main window, or the one MilkDrop last saw until that
-    /// has said; 0 while neither is known.
-    pub fn visualiser_screen_hz(&self) -> u32 {
-        match self.screen_hz {
-            0 => self.settings.milkdrop_screen_hz,
-            hz => hz,
-        }
-    }
-
-    /// Records the MilkDrop screen refresh rate and uses it as the initial FPS.
-    /// Later screen changes do not override a configured FPS, and an answer
-    /// that is no rate, such as Windows's "hardware default", is ignored.
-    #[cfg(feature = "milkdrop")]
-    fn learn_screen_hz(&mut self, hz: u32) {
-        if !crate::milkdrop::is_screen_rate(hz) || self.settings.milkdrop_screen_hz == hz {
-            return;
-        }
-        let first = self.settings.milkdrop_screen_hz == 0
-            && self.settings.milkdrop_fps == crate::milkdrop::DEFAULT_FPS;
-        self.settings.milkdrop_screen_hz = hz;
-        if first {
-            self.settings.milkdrop_fps = hz;
-        }
-        self.mark_settings_dirty();
-    }
-
-    /// Applies playback commands received from the MilkDrop window.
-    #[cfg(feature = "milkdrop")]
-    fn milkdrop_command(&mut self, command: &str) {
-        match command {
-            "previous" => self.actions.push(Action::Previous),
-            "next" => self.actions.push(Action::Next),
-            "play-pause" => self.actions.push(Action::TogglePlay),
-            "mute" => self.actions.push(Action::ToggleMute),
-            "save-toggle" => {
-                if let Some(now) = self.now_playing().filter(|now| !now.is_episode) {
-                    self.actions.push(Action::ToggleSaved(now.uri));
-                }
-            }
-            "shuffle" => self.actions.push(Action::ToggleShuffle),
-            "volume-up" => self.actions.push(Action::VolumeBy(5)),
-            "volume-down" => self.actions.push(Action::VolumeBy(-5)),
-            _ => {}
-        }
     }
 
     /// Creates a config folder if needed and opens it in the file manager.
@@ -12511,7 +12179,6 @@ impl App {
     }
 
     fn leave_lyrics_fullscreen(&mut self, ctx: &egui::Context) {
-        self.end_immersive();
         if let Some(was_fullscreen) = self.lyrics_fullscreen.take() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(was_fullscreen));
             if self.lyrics_restore_maximized {
@@ -14038,78 +13705,6 @@ impl App {
                     self.open_folder(folder);
                 }
             }
-            Action::ToggleMilkdrop => {
-                self.settings.milkdrop_open = !self.settings.milkdrop_open;
-                self.settings_dirty = true;
-                #[cfg(feature = "milkdrop")]
-                if self.settings.milkdrop_open {
-                    self.fetch_presets_if_none(ctx);
-                }
-            }
-            Action::MilkdropEffect(by) => {
-                #[cfg(feature = "milkdrop")]
-                if let Some(stream) = &self.milkdrop_pane {
-                    stream.step(by);
-                }
-                #[cfg(not(feature = "milkdrop"))]
-                let _ = by;
-            }
-            Action::EnterImmersive => {
-                if self.lyrics_fullscreen.is_some() && self.immersive.is_none() {
-                    self.immersive = Some(Immersive {
-                        backdrop_was: self.milkdrop_backdrop,
-                        showing: false,
-                        controls_until: 0.0,
-                    });
-                    self.milkdrop_backdrop = true;
-                    #[cfg(feature = "milkdrop")]
-                    self.fetch_presets_if_none(ctx);
-                }
-            }
-            Action::LeaveImmersive => self.end_immersive(),
-            Action::ToggleLyricsMilkdrop => {
-                // Off is a choice of its own, and there is nothing left to be
-                // immersed in; the mode's memory of the backdrop goes with it.
-                self.immersive = None;
-                self.milkdrop_backdrop = !self.milkdrop_backdrop;
-                self.settings.lyrics_milkdrop = self.milkdrop_backdrop;
-                self.mark_settings_dirty();
-            }
-            Action::SetMilkdropSeconds(seconds) => {
-                self.settings.milkdrop_seconds = seconds.clamp(1, 3600);
-                self.settings_dirty = true;
-            }
-            Action::SetMilkdropFps(fps) => {
-                self.settings.milkdrop_fps = if fps == 0 {
-                    0
-                } else {
-                    fps.clamp(
-                        *crate::milkdrop::FPS_RANGE.start(),
-                        *crate::milkdrop::FPS_RANGE.end(),
-                    )
-                };
-                self.settings_dirty = true;
-            }
-            Action::SetMilkdropScale(scale) => {
-                self.settings.milkdrop_scale = scale.clamp(1, 4);
-                self.settings_dirty = true;
-            }
-            Action::OpenMilkdropFolder => self.open_folder(self.dirs.milkdrop_dir()),
-            Action::DownloadMilkdropPack(index) => {
-                if let Some(pack) = crate::milkdrop::PACKS.get(index) {
-                    self.milkdrop_presets.download(
-                        pack,
-                        self.dirs.milkdrop_dir(),
-                        ctx.clone(),
-                        self.applied_proxy.clone(),
-                    );
-                    self.toast(
-                        // Translators: {name} is the name of a visualizer preset pack.
-                        gettext(self.locale, "Downloading {name} presets")
-                            .replace("{name}", pack.name),
-                    );
-                }
-            }
             Action::Quit => {
                 self.quit_requested = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -14453,13 +14048,6 @@ impl App {
         self.handle_notch_commands();
         self.tick(ctx);
         self.note_listening();
-        // MilkDrop runs in a child process and can outlive the main window.
-        // Poll it before applying actions because its keys produce actions.
-        #[cfg(feature = "milkdrop")]
-        {
-            self.sync_milkdrop(ctx);
-            self.sync_milkdrop_pane(ctx);
-        }
         self.apply_actions(ctx);
         self.sync_media_controls(ctx);
         self.sync_window_title(ctx);
@@ -14780,21 +14368,6 @@ impl App {
             .into_iter()
             .map(|due| if due <= now { now + OVERDUE_RETRY } else { due })
             .min()
-    }
-
-    /// How long the headless loop may sleep after this tick. The shell
-    /// sleeps until the soonest repaint the tick asked for, and
-    /// `schedule_next_pass` asks for the next pass, the timers in `tick`
-    /// among them. MilkDrop's window outlives the main one and is polled
-    /// every tick. Tray clicks, menu picks, media keys and backend events
-    /// wake the loop at once.
-    fn headless_wait(&self) -> fastframe_shell::Headless {
-        use fastframe_shell::{HEADLESS_TICK, Headless};
-        if self.settings.milkdrop_open {
-            Headless::WaitFor(HEADLESS_TICK)
-        } else {
-            Headless::Wait
-        }
     }
 
     /// Records a track after enough active listening time.
@@ -15125,7 +14698,6 @@ impl App {
                 window_maximized: self.window_geometry.maximized,
                 queue_open: Some(self.show_queue_panel),
                 queue_tab: Some(self.queue_tab.encode().to_string()),
-                milkdrop_pos: self.milkdrop_pos,
                 lyrics_fullscreen_from: self.lyrics_fullscreen.map(|fullscreen| {
                     crate::settings::WindowMode {
                         fullscreen,
@@ -25513,17 +25085,14 @@ mod tests {
     /// runs (a save, an eviction owed, the update check), each asked for as
     /// a repaint the shell honours. Nothing due means no wake at all; a
     /// timer that could not start is tried again in 4 s, never in a spin.
-    /// MilkDrop's window is polled every tick.
     #[test]
     fn the_tray_sleeps_until_its_next_timer() {
-        use fastframe_shell::{HEADLESS_TICK, Headless};
         let mut app = headless_app();
         app.settings.check_for_updates = false;
         app.settings_dirty = false;
         app.session_dirty = false;
         app.eviction_owed = false;
         assert_eq!(app.next_pass(), None, "nothing due: no wake at all");
-        assert_eq!(app.headless_wait(), Headless::Wait);
         let near = |app: &App, want: Duration| {
             let pass = app.next_pass().expect("a pass is due");
             assert!(
@@ -25557,10 +25126,6 @@ mod tests {
         });
         app.local.playback = Playback::Playing;
         assert_eq!(app.next_pass(), Some(Duration::from_millis(250)));
-        assert_eq!(app.headless_wait(), Headless::Wait);
-
-        app.settings.milkdrop_open = true;
-        assert_eq!(app.headless_wait(), Headless::WaitFor(HEADLESS_TICK));
     }
 
     /// A headless tick asks the shell for its next pass as a repaint, the
@@ -27490,158 +27055,6 @@ mod tests {
             app.actions
         );
         app.backend.shutdown();
-    }
-
-    /// Opening the lyrics backdrop can fetch preset packs.
-    #[cfg(feature = "milkdrop")]
-    #[test]
-    fn a_milkdrop_pane_opened_with_no_presets_fetches_them() {
-        use crate::milkdrop::pane::Picture;
-        let ctx = egui::Context::default();
-        let mut app = test_app("pane-fetches-presets");
-        // Refused before it leaves the machine: no network in a test.
-        app.applied_proxy = crate::settings::ProxyConfig::Invalid("a test".into());
-        app.answer_milkdrop(Picture::Waiting);
-        app.sync_milkdrop_pane(&ctx);
-        assert!(
-            app.milkdrop_presets.downloading().is_none(),
-            "nothing fetched for a pane nobody has seen"
-        );
-        let _ = app.milkdrop_picture(&ctx, [424.0, 140.0]);
-        app.sync_milkdrop_pane(&ctx);
-        assert!(app.milkdrop_presets.downloading().is_some());
-        assert!(!app.settings.milkdrop_open, "and no window of its own");
-    }
-
-    /// One child at a time: the plain window waits out the backdrop, and its
-    /// being open is not forgotten.
-    #[cfg(feature = "milkdrop")]
-    #[test]
-    fn the_plain_milkdrop_window_steps_aside_for_the_backdrop() {
-        let ctx = egui::Context::default();
-        let mut app = test_app("milkdrop-one-child");
-        app.settings.milkdrop_open = true;
-        assert!(app.plain_milkdrop_wanted());
-        app.lyrics_fullscreen = Some(false);
-        assert!(app.plain_milkdrop_wanted(), "art behind the lyrics");
-        app.actions.push(Action::ToggleLyricsMilkdrop);
-        app.apply_actions(&ctx);
-        assert!(!app.plain_milkdrop_wanted());
-        assert!(app.settings.milkdrop_open);
-        app.actions.push(Action::SetLyricsFullscreen(false));
-        app.apply_actions(&ctx);
-        assert!(app.plain_milkdrop_wanted(), "back with the backdrop gone");
-    }
-
-    /// The backdrop choice is remembered across full screen sessions.
-    #[test]
-    fn the_lyrics_backdrop_is_remembered() {
-        let ctx = egui::Context::default();
-        let mut app = test_app("milkdrop-backdrop");
-        assert!(!app.milkdrop_backdrop, "art by default");
-        app.actions.push(Action::SetLyricsFullscreen(true));
-        app.actions.push(Action::ToggleLyricsMilkdrop);
-        app.apply_actions(&ctx);
-        assert!(app.milkdrop_behind_lyrics());
-        assert!(app.settings.lyrics_milkdrop);
-        app.actions.push(Action::SetLyricsFullscreen(false));
-        app.apply_actions(&ctx);
-        assert!(!app.milkdrop_behind_lyrics(), "only in full screen");
-        assert!(app.settings.lyrics_milkdrop, "and kept for next time");
-    }
-
-    /// MilkDrop playback keys produce the same actions as the main window.
-    #[cfg(feature = "milkdrop")]
-    #[test]
-    fn the_milkdrop_window_drives_playback() {
-        let mut app = headless_app();
-        app.local.track = Some(crate::player::LocalTrack {
-            uri: "spotify:track:a".into(),
-            ..Default::default()
-        });
-        app.local.playback = Playback::Playing;
-
-        for command in [
-            "play-pause",
-            "next",
-            "previous",
-            "mute",
-            "save-toggle",
-            "shuffle",
-            "volume-up",
-            "volume-down",
-        ] {
-            app.actions.clear();
-            app.milkdrop_command(command);
-            assert_eq!(
-                app.actions.len(),
-                1,
-                "{command} asks the player for one thing"
-            );
-        }
-
-        app.actions.clear();
-        app.milkdrop_command("save-toggle");
-        assert!(matches!(
-            app.actions.first(),
-            Some(Action::ToggleSaved(uri)) if uri == "spotify:track:a"
-        ));
-        app.actions.clear();
-        app.milkdrop_command("next");
-        assert!(matches!(app.actions.first(), Some(Action::Next)));
-        app.actions.clear();
-        app.milkdrop_command("volume-down");
-        assert!(matches!(app.actions.first(), Some(Action::VolumeBy(-5))));
-
-        // Ignore unknown commands.
-        app.actions.clear();
-        app.milkdrop_command("teleport");
-        assert!(app.actions.is_empty());
-    }
-
-    /// The first reported screen rate sets the default FPS, but later reports
-    /// do not override a configured value.
-    #[cfg(feature = "milkdrop")]
-    #[test]
-    fn the_frame_rate_matches_the_screen_the_first_time_it_is_known() {
-        let mut app = headless_app();
-        assert_eq!(app.settings.milkdrop_screen_hz, 0, "no screen has spoken");
-        assert_eq!(app.settings.milkdrop_fps, crate::milkdrop::DEFAULT_FPS);
-
-        app.learn_screen_hz(1);
-        assert_eq!(
-            app.settings.milkdrop_screen_hz, 0,
-            "Windows's hardware default is no rate"
-        );
-        assert_eq!(app.settings.milkdrop_fps, crate::milkdrop::DEFAULT_FPS);
-
-        app.learn_screen_hz(144);
-        assert_eq!(app.settings.milkdrop_screen_hz, 144);
-        assert_eq!(app.settings.milkdrop_fps, 144, "smooth without being asked");
-
-        // Keep the configured FPS when the screen changes.
-        app.settings.milkdrop_fps = 30;
-        app.learn_screen_hz(60);
-        assert_eq!(
-            app.settings.milkdrop_screen_hz, 60,
-            "the new screen is noted"
-        );
-        assert_eq!(app.settings.milkdrop_fps, 30, "their number stands");
-    }
-
-    /// The visualizers' dial offers the rate of the screen showing the main
-    /// window, MilkDrop's until that screen has said, and none before
-    /// either has.
-    #[test]
-    fn the_visualizer_dial_offers_the_main_windows_screen() {
-        let mut app = headless_app();
-        assert_eq!(app.visualiser_screen_hz(), 0, "no screen has said");
-        app.settings.milkdrop_screen_hz = 144;
-        assert_eq!(app.visualiser_screen_hz(), 144, "MilkDrop's meanwhile");
-        app.screen_hz = 165;
-        assert_eq!(app.visualiser_screen_hz(), 165, "the window's own");
-        app.screen_hz = 0;
-        assert_eq!(app.visualiser_screen_hz(), 144, "an unusable answer");
     }
 
     /// A window in the Dock is drawn no frames, so the one frame a Show

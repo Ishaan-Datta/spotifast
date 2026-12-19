@@ -1418,25 +1418,6 @@ pub enum Action {
     /// Close the window the way its close button does: into the tray when
     /// that is on, out of the app otherwise.
     CloseWindow,
-    /// Open or close the MilkDrop window.
-    ToggleMilkdrop,
-    /// Move the MilkDrop picture forward or back a preset.
-    MilkdropEffect(i32),
-    /// MilkDrop alone in the window, from full screen lyrics.
-    EnterImmersive,
-    /// Full screen lyrics back as they were.
-    LeaveImmersive,
-    /// Puts MilkDrop behind full screen lyrics, or the cover's art back.
-    ToggleLyricsMilkdrop,
-    /// How long each MilkDrop preset plays, in seconds.
-    SetMilkdropSeconds(u32),
-    SetMilkdropScale(u32),
-    /// How many frames a second the MilkDrop window draws; 0 is uncapped.
-    SetMilkdropFps(u32),
-    OpenMilkdropFolder,
-    /// Fetch one of projectM's preset packs into the folder, by its place
-    /// in the list.
-    DownloadMilkdropPack(usize),
     Quit,
 }
 

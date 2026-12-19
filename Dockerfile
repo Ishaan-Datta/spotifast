@@ -7,19 +7,16 @@
 FROM ubuntu:26.04
 
 ENV DEBIAN_FRONTEND=noninteractive
-# GUI, audio and MilkDrop build dependencies (as .github/workflows/ci.yml),
-# a C++ compiler and libclang for projectM and the PipeWire bindings,
-# Ninja, bison and flex for the Windows projectM build cargo-xwin drives
-# with CMake, dbus-run-session for the launcher test, and Ruby for the docs
-# site.
+# GUI and audio build dependencies. Bindgen needs libclang for PipeWire,
+# the launcher test needs D-Bus, and the docs build needs Ruby.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        bison build-essential ca-certificates clang cmake curl dbus flex git \
+        build-essential ca-certificates clang curl dbus git \
         libasound2-dev libclang-dev libgl1-mesa-dev libpipewire-0.3-dev \
         libwayland-dev libxkbcommon-dev lld llvm ninja-build pkg-config python3 \
         ruby-full \
     && rm -rf /var/lib/apt/lists/* \
     && ln -s "$(readlink -f /usr/bin/clang)" /usr/local/bin/clang-cl
-# cargo-xwin compiles C and C++ for Windows with clang-cl, which Ubuntu's
+# cargo-xwin compiles the Windows audio adapter with clang-cl, which Ubuntu's
 # clang package doesn't name; clang called by that name is clang-cl.
 
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo \

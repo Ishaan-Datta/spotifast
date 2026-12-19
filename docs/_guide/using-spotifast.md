@@ -2,6 +2,7 @@
 redirect_from:
   - /using-fastpotify/
   - /winamp/
+  - /milkdrop/
 title: Everyday Use
 description: Play music, arrange playlists, find lyrics, and make Spotifast your own.
 nav_order: 3
@@ -283,8 +284,6 @@ remains tracked in [#262](https://github.com/crmne/spotifast/issues/262).
 | `S` / `R` | Shuffle / cycle repeat |
 | `Q` | Queue panel, or the queue column in full screen |
 | `F` | Enter or leave full screen lyrics |
-| `V` | Full screen lyrics: MilkDrop or the cover's art behind the words |
-| `N` / `P` | Full screen lyrics: next or previous MilkDrop preset |
 | `Ctrl+F` or `/` | Search |
 | `Ctrl+B` | Show or hide the sidebar |
 | `Alt+←` / `Alt+→` | Back or forward |
@@ -297,7 +296,6 @@ remains tracked in [#262](https://github.com/crmne/spotifast/issues/262).
 | `Ctrl+X` | Copy the selected songs' links and remove the songs from your playlist |
 | `Shift+Q` | Add the selected songs to the queue, or show the queue if none are selected |
 | `Shift+N` | Play the selected songs next, on this computer |
-| `Ctrl+Shift+K` | MilkDrop |
 | `Ctrl+,` | Settings |
 | `Ctrl+/` or `?` | All shortcuts |
 | `Ctrl+Q` | Quit |
@@ -483,8 +481,7 @@ Appearance** sets how often it draws: 30, 60
 which follows the display. They draw at half that rate while Spotifast's
 window is out of focus, at most 30 frames a second while the system saves
 energy, and not at all while nobody can see the window: minimised, in the
-tray, with the display off or the screen locked. MilkDrop has its own frame
-rate. Disable **Click player bar to change
+tray, with the display off or the screen locked. Disable **Click player bar to change
 visualizer** in **Settings > Appearance** to prevent accidental changes.
 
 Spotifast follows the system when it asks for less motion: **Animation
@@ -814,21 +811,6 @@ hand pauses following; choose **Follow** to resume. Since 0.11.0, a wide
 window shows the song's cover beside the lyrics, the two centred together,
 and a song without words, such as an instrumental, shows just its cover in
 the middle of the screen.
-
-Press **V** in full screen lyrics, or click anywhere that isn't a line of
-lyrics or a control, to put MilkDrop behind the words instead of the cover's
-art, and do the same again to bring the art back; Spotifast remembers which you
-chose. **N** and **P** change the preset there. The picture is dimmed as far as
-it takes to keep the words clear, and holds still while the music is paused.
-It uses the presets you have: with none, the art stays. It follows the sound
-after the equalizer and before the volume, like every visualizer.
-
-Click the album art in full screen lyrics to leave MilkDrop alone on the
-screen, edge to edge and at full brightness, even if it was off. Move the mouse
-to see the player's controls for a few seconds; the cursor hides with them.
-Any other click brings everything back as it was, and **Esc** leaves full
-screen. **V**, **N** and **P** still work. A song with no art, or a computer
-with no MilkDrop to show, stays as it is.
 
 Since 0.10.0, quitting while lyrics are full screen no longer leaves
 the next launch stuck in full screen: the window returns to its previous size.

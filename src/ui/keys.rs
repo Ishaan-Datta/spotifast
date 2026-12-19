@@ -14,7 +14,6 @@ pub(super) const fn platform_shortcut<'a>(ctrl: &'a str, cmd: &'a str) -> &'a st
 
 pub(super) const SIDEBAR_SHORTCUT: &str = platform_shortcut("Ctrl+B", "Cmd+B");
 pub(super) const QUIT_SHORTCUT: &str = platform_shortcut("Ctrl+Q", "Cmd+Q");
-pub(super) const MILKDROP_SHORTCUT: &str = platform_shortcut("Ctrl+Shift+K", "Cmd+Shift+K");
 
 pub fn handle(app: &mut App, ctx: &egui::Context) {
     if app.soloist_view() != crate::app::SoloistView::App {
@@ -81,11 +80,6 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         key(Modifiers::COMMAND, Key::W, Action::CloseWindow);
         key(Modifiers::COMMAND, Key::L, Action::Open(Page::LikedSongs));
         key(
-            Modifiers::COMMAND | Modifiers::SHIFT,
-            Key::K,
-            Action::ToggleMilkdrop,
-        );
-        key(
             Modifiers::COMMAND,
             Key::Slash,
             Action::ShowDialog(Dialog::Shortcuts),
@@ -130,14 +124,6 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
                 Key::F,
                 Action::SetLyricsFullscreen(app.lyrics_fullscreen.is_none()),
             );
-            #[cfg(feature = "milkdrop")]
-            if app.lyrics_fullscreen.is_some() {
-                key(Modifiers::NONE, Key::V, Action::ToggleLyricsMilkdrop);
-                if app.milkdrop_behind_lyrics() {
-                    key(Modifiers::NONE, Key::N, Action::MilkdropEffect(1));
-                    key(Modifiers::NONE, Key::P, Action::MilkdropEffect(-1));
-                }
-            }
         }
     });
     if !editing_text
@@ -276,16 +262,6 @@ pub fn shortcuts(locale: Locale) -> Vec<(Cow<'static, str>, Cow<'static, str>)> 
         (keys("Q"), gettext(locale, "Show the queue")),
         (keys("L"), gettext(locale, "Show the lyrics")),
         (keys("F"), gettext(locale, "Full screen lyrics")),
-        #[cfg(feature = "milkdrop")]
-        (
-            keys("V"),
-            gettext(locale, "Full screen lyrics: MilkDrop behind the words"),
-        ),
-        #[cfg(feature = "milkdrop")]
-        (
-            keys("N  /  P"),
-            gettext(locale, "Full screen lyrics: next or previous preset"),
-        ),
         (keys("Esc"), gettext(locale, "Lyrics: leave full screen")),
         (
             keys("Shift+↑  /  Shift+↓"),
@@ -350,22 +326,6 @@ pub fn shortcuts(locale: Locale) -> Vec<(Cow<'static, str>, Cow<'static, str>)> 
         (
             keys(platform_shortcut("Ctrl+Shift+B", "Cmd+Shift+B")),
             gettext(locale, "Go to the playing album"),
-        ),
-        (keys(MILKDROP_SHORTCUT), gettext(locale, "MilkDrop window")),
-        (
-            // Translators: Keep the key name F. Translate "or" and "double-click".
-            gettext(locale, "F  or  double-click"),
-            gettext(locale, "MilkDrop: fill the screen"),
-        ),
-        (keys("→  /  N"), gettext(locale, "MilkDrop: next preset")),
-        (
-            keys("←  /  P"),
-            gettext(locale, "MilkDrop: previous preset"),
-        ),
-        (keys("L"), gettext(locale, "MilkDrop: keep this preset")),
-        (
-            keys("Esc"),
-            gettext(locale, "MilkDrop: leave full screen, or close"),
         ),
         (
             keys(platform_shortcut("Ctrl+,", "Cmd+,")),
@@ -600,14 +560,11 @@ mod tests {
     #[test]
     fn shortcut_constants_name_the_platform_modifier() {
         let expected = if cfg!(target_os = "macos") {
-            ["Cmd+B", "Cmd+Q", "Cmd+Shift+K"]
+            ["Cmd+B", "Cmd+Q"]
         } else {
-            ["Ctrl+B", "Ctrl+Q", "Ctrl+Shift+K"]
+            ["Ctrl+B", "Ctrl+Q"]
         };
-        assert_eq!(
-            [SIDEBAR_SHORTCUT, QUIT_SHORTCUT, MILKDROP_SHORTCUT,],
-            expected
-        );
+        assert_eq!([SIDEBAR_SHORTCUT, QUIT_SHORTCUT], expected);
     }
 
     #[test]
