@@ -6380,6 +6380,7 @@ dependencies = [
  "http",
  "hyper-util",
  "image",
+ "httpdate",
  "jiff",
  "keyring-core",
  "libc",

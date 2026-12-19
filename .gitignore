@@ -13,3 +13,7 @@ docs/.bundle/
 /.cache/
 
 /dist/
+
+result
+result-*
+.direnv

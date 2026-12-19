@@ -246,7 +246,7 @@ impl ApiGateway {
     pub fn begin_verification(&self, source: ApiSource, provider: TokenProvider) {
         let session = self.session(source);
         // Withdraw the old verified identity before swapping providers. A
-        // concurrent Home request must never see a new provider under the
+        // concurrent request must never see a new provider under the
         // previous account's Ready state.
         session.set_state(SessionState::Authorizing);
         let client = session.client().for_authorization(provider);
@@ -260,44 +260,10 @@ impl ApiGateway {
         self.session(source).client()
     }
 
-    /// Psst's Home section query also carries a Web API grant as `sp_t`.
-    /// Prefer the personal grant without waiting for shared verification.
-    pub(crate) async fn home_context_token(
-        &self,
-        playback_account: &str,
-    ) -> Result<String, ApiError> {
-        let source = [ApiSource::Personal, ApiSource::Shared]
-            .into_iter()
-            .find(|source| {
-                self.state(*source)
-                    .account()
-                    .is_some_and(|account| account.as_str() == playback_account)
-            })
-            .ok_or(ApiError::NotSignedIn)?;
-        let session = self.session(source);
-        let client = session.client();
-        let token = client.home_context_token().await?;
-        // Token refresh may have waited while a different grant was installed.
-        // Reject that answer before pairing it with the playback credential.
-        if !self.home_context_client_matches(source, playback_account, &client) {
-            return Err(ApiError::NotSignedIn);
-        }
-        Ok(token)
-    }
-
-    /// Rejects a grant replaced or reauthorized while its token was pending.
-    fn home_context_client_matches(
-        &self,
-        source: ApiSource,
-        playback_account: &str,
-        client: &Arc<ApiClient>,
-    ) -> bool {
-        let session = self.session(source);
-        Arc::ptr_eq(client, &session.client())
-            && session
-                .state()
-                .account()
-                .is_some_and(|account| account.as_str() == playback_account)
+    #[cfg(test)]
+    pub(crate) fn set_verification_endpoint(&self, source: ApiSource, url: String) {
+        let mut client = self.session(source).client.write().unwrap();
+        Arc::get_mut(&mut client).unwrap().base_url = Some(url);
     }
 
     pub fn clear(&self, source: ApiSource) {
@@ -331,9 +297,9 @@ impl ApiGateway {
 
     /// Whether the shared app can answer now, rather than after its sign-in
     /// verification or a rate limit.
-    pub async fn shared_available(&self) -> bool {
+    pub fn shared_library_available(&self) -> bool {
         matches!(self.state(ApiSource::Shared), SessionState::Ready { .. })
-            && !self.shared.client().cooling_down().await
+            && !self.shared.client().cooling_down("GET", "/me/playlists")
     }
 
     /// Reuse configured HTTP transport only after verifying the account.
@@ -450,36 +416,6 @@ impl ApiGateway {
 mod tests {
     use super::*;
     use std::future::Future;
-
-    /// Rejects a token whose provider changed while resolution was pending.
-    #[tokio::test]
-    async fn home_context_grant_stays_bound_to_the_playback_account() {
-        let gateway = ApiGateway::new(
-            crate::http::plain_client(),
-            Arc::new(NetActivity::default()),
-        );
-        gateway.begin_verification(ApiSource::Shared, provider("home-alice", ApiSource::Shared));
-        gateway
-            .install(ApiSource::Shared, AccountId::new("alice"))
-            .unwrap();
-        let old = gateway.verification_client(ApiSource::Shared);
-        assert!(gateway.home_context_client_matches(ApiSource::Shared, "alice", &old));
-        assert!(!gateway.home_context_client_matches(ApiSource::Shared, "bob", &old));
-        assert!(matches!(
-            gateway.home_context_token("bob").await,
-            Err(ApiError::NotSignedIn)
-        ));
-
-        gateway.begin_verification(ApiSource::Shared, provider("home-bob", ApiSource::Shared));
-        assert!(!gateway.home_context_client_matches(ApiSource::Shared, "alice", &old));
-        gateway
-            .install(ApiSource::Shared, AccountId::new("bob"))
-            .unwrap();
-        assert!(!gateway.home_context_client_matches(ApiSource::Shared, "alice", &old));
-        let current = gateway.verification_client(ApiSource::Shared);
-        assert!(!Arc::ptr_eq(&old, &current));
-        assert!(gateway.home_context_client_matches(ApiSource::Shared, "bob", &current));
-    }
 
     #[tokio::test]
     async fn shared_requests_wait_while_a_personal_session_is_already_ready() {
@@ -599,22 +535,21 @@ mod tests {
             crate::http::plain_client(),
             Arc::new(NetActivity::default()),
         );
-        assert!(!gateway.shared_available().await, "not signed in");
+        assert!(!gateway.shared_library_available(), "not signed in");
         gateway.begin_verification(
             ApiSource::Shared,
             provider("available-shared", ApiSource::Shared),
         );
-        assert!(!gateway.shared_available().await, "still verifying");
+        assert!(!gateway.shared_library_available(), "still verifying");
         gateway
             .install(ApiSource::Shared, AccountId::new("same"))
             .unwrap();
-        assert!(gateway.shared_available().await);
+        assert!(gateway.shared_library_available());
         gateway
             .shared
             .client()
-            .extend_cooldown(std::time::Duration::from_secs(60))
-            .await;
-        assert!(!gateway.shared_available().await, "rate limited");
+            .extend_cooldown(std::time::Duration::from_secs(60));
+        assert!(!gateway.shared_library_available(), "rate limited");
     }
 
     /// Popular tracks use local playback even when a personal Web API app is ready.

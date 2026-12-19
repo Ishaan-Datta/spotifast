@@ -173,6 +173,11 @@ impl AppDirs {
         self.state.join("web_api_token.json")
     }
 
+    /// Active Web API cooldowns, shared across runs of this installation.
+    pub fn spotify_limits_file(&self) -> PathBuf {
+        self.state.join("spotify-request-limits.json")
+    }
+
     /// The log of the current run, replaced at every start.
     pub fn log_file(&self) -> PathBuf {
         self.state.join("spotifast.log")

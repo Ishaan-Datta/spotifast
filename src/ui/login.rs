@@ -265,6 +265,53 @@ fn sign_in_column(app: &mut App, ui: &mut egui::Ui, connecting: bool, beside: Op
                 app.actions.push(Action::CancelSignIn);
             }
         }
+        AuthStatus::VerificationPaused {
+            source,
+            retry_at,
+            quota,
+        } => {
+            let (source, retry_at, quota) = (*source, *retry_at, *quota);
+            let time = crate::api::limits::retry_time(retry_at);
+            // Translators: {time} is the local date and time when sign-in can be retried.
+            let message = if quota {
+                gettext(
+                    locale,
+                    "Spotify’s quota is exhausted. Try again after {time}.",
+                )
+            } else {
+                gettext(
+                    locale,
+                    "Spotify is rate limiting sign-in. Try again after {time}.",
+                )
+            }
+            .replace("{time}", &time);
+            wrapped(ui, message, theme::regular(13.0), palette.danger);
+            let wait = retry_at.saturating_sub(jiff::Timestamp::now().as_millisecond());
+            if wait > 0 {
+                ctx.request_repaint_after(
+                    std::time::Duration::from_millis(wait as u64)
+                        .min(std::time::Duration::from_secs(60)),
+                );
+            }
+            if ui
+                .add_enabled_ui(wait <= 0, |ui| {
+                    big_button(ui, app, &gettext(locale, "Try again"))
+                })
+                .inner
+            {
+                app.actions.push(Action::RetryWebVerification(source));
+            }
+            if theme::link(
+                ui,
+                gettext(locale, "Use a different Client ID"),
+                theme::regular(13.0),
+                palette.secondary,
+            )
+            .clicked()
+            {
+                app.actions.push(Action::CancelSignIn);
+            }
+        }
         _ if connecting => {
             ui.horizontal(|ui| {
                 let message = if app.soloist_waiting() && app.is_connected() {

@@ -58,7 +58,6 @@ fn local_file_uris(
         .collect()
 }
 /// Newest episodes read from each saved podcast for Home's podcast shelf.
-const HOME_EPISODES_PER_SHOW: u32 = 5;
 pub const PLAYLIST_PAGE_SIZE: u32 = 50;
 const RECONNECT_WINDOW: Duration = Duration::from_secs(600);
 const RECONNECT_LIMIT: usize = 6;
@@ -77,9 +76,6 @@ const STALL_TOTAL_WINDOW: Duration = Duration::from_secs(30 * 60);
 /// session stuck on a request through the dead connection may not notice
 /// at all; then the engine is replaced outright.
 const STALLED_SESSION_GRACE: Duration = Duration::from_secs(5);
-/// Each followed artist's newest albums and singles the New releases
-/// fallback asks for.
-const NEW_RELEASES_PER_ARTIST: u32 = 10;
 /// Seconds between background attempts to bring the engine back with the
 /// saved playback grant after a connection failure that was not a rejected
 /// grant (#818). The last delay repeats, so a session lost overnight comes
@@ -136,6 +132,11 @@ pub enum AuthStatus {
         url: String,
     },
     Connecting,
+    VerificationPaused {
+        source: ApiSource,
+        retry_at: i64,
+        quota: bool,
+    },
     Connected {
         username: String,
     },
@@ -177,12 +178,11 @@ pub enum RemoteAction {
     Repeat,
 }
 
-/// Which of the two readers of the recently-played endpoint an answer
-/// belongs to: the shelf on Home, or the Recents tab in the queue panel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RecentsFor {
-    Home,
-    Panel,
+#[derive(Clone, Copy, Debug)]
+pub enum PlaybackPoll {
+    Scheduled,
+    Prompt,
+    Manual,
 }
 
 #[derive(Clone, Debug)]
@@ -191,6 +191,7 @@ pub enum ApiRequest {
     Devices,
     PlaybackState {
         seq: u64,
+        trigger: PlaybackPoll,
     },
     Queue {
         seq: u64,
@@ -198,7 +199,6 @@ pub enum ApiRequest {
     RecentlyPlayed {
         /// Request owner. Home and Recents use separate generation counters,
         /// so generation alone cannot route the response.
-        who: RecentsFor,
         generation: u64,
         before: Option<String>,
         limit: u32,
@@ -207,27 +207,6 @@ pub enum ApiRequest {
         period: TopPeriod,
         offset: u32,
         full: bool,
-        generation: u64,
-    },
-    TopArtists {
-        generation: u64,
-    },
-    Recommendations {
-        seed_tracks: Vec<String>,
-        seed_artists: Vec<String>,
-        generation: u64,
-    },
-    MadeForYou {
-        generation: u64,
-        force: bool,
-    },
-    /// The latest releases from the artists the account follows.
-    NewReleases {
-        generation: u64,
-    },
-    /// Every song of these releases, for the New releases page.
-    NewReleaseTracks {
-        albums: Vec<Album>,
         generation: u64,
     },
     /// The songs hidden in Spotify's playlists, over the playback session.
@@ -389,13 +368,6 @@ pub enum ApiRequest {
         id: String,
         offset: u32,
     },
-    /// The newest episodes of a few saved podcasts, for Home. The shows
-    /// are read together, as many at once as the client lets requests
-    /// run; a rate limit, quota or lost sign-in stops the rest.
-    HomeEpisodes {
-        shows: Vec<Show>,
-        generation: u64,
-    },
     Track {
         id: String,
     },
@@ -436,6 +408,39 @@ pub enum ApiRequest {
 }
 
 impl ApiRequest {
+    fn web_trigger(&self) -> (&'static str, bool) {
+        let label = match self {
+            Self::PlaybackState {
+                trigger: PlaybackPoll::Scheduled,
+                ..
+            } => {
+                return ("scheduled-playback", true);
+            }
+            Self::PlaybackState {
+                trigger: PlaybackPoll::Prompt,
+                ..
+            } => "prompt-playback",
+            Self::PlaybackState {
+                trigger: PlaybackPoll::Manual,
+                ..
+            } => return ("manual-playback", true),
+            Self::Search { .. }
+            | Self::SearchCatalogue { .. }
+            | Self::SearchPlaylists { .. }
+            | Self::SearchMore { .. }
+            | Self::PlaySearch { .. } => "search",
+            Self::Remote { .. } | Self::Transfer { .. } | Self::ShufflePlay { .. } => {
+                "playback-command"
+            }
+            Self::Queue { .. } | Self::AddToQueue { .. } | Self::AddManyToQueue { .. } => "queue",
+            Self::MyPlaylists { .. } => "playlist-library",
+            Self::RecentlyPlayed { .. } => "recents",
+            Self::Devices => "devices",
+            _ => "web-api",
+        };
+        (label, false)
+    }
+
     /// Identifies reads that share the background request concurrency limit.
     fn background(&self) -> bool {
         matches!(
@@ -443,11 +448,6 @@ impl ApiRequest {
             Self::PlaybackState { .. }
                 | Self::RecentlyPlayed { .. }
                 | Self::TopTracks { .. }
-                | Self::TopArtists { .. }
-                | Self::Recommendations { .. }
-                | Self::MadeForYou { .. }
-                | Self::NewReleases { .. }
-                | Self::NewReleaseTracks { .. }
                 | Self::HiddenSongs { .. }
                 | Self::MyPlaylists { .. }
                 | Self::PlaylistSample { .. }
@@ -469,7 +469,6 @@ pub enum ApiResponse {
         result: ApiResult<Queue>,
     },
     RecentlyPlayed {
-        who: RecentsFor,
         generation: u64,
         limit: u32,
         result: ApiResult<CursorPage<PlayHistory>>,
@@ -480,28 +479,6 @@ pub enum ApiResponse {
         full: bool,
         generation: u64,
         result: ApiResult<Page<Track>>,
-    },
-    TopArtists {
-        generation: u64,
-        result: ApiResult<Vec<Artist>>,
-    },
-    Recommendations {
-        generation: u64,
-        result: ApiResult<Vec<Track>>,
-    },
-    MadeForYou {
-        generation: u64,
-        personalized: bool,
-        result: ApiResult<Vec<Playlist>>,
-        top_mixes: ApiResult<Vec<Playlist>>,
-    },
-    NewReleases {
-        generation: u64,
-        result: ApiResult<Vec<Album>>,
-    },
-    NewReleaseTracks {
-        generation: u64,
-        result: ApiResult<Vec<Track>>,
     },
     HiddenSongs {
         generation: u64,
@@ -666,11 +643,6 @@ pub enum ApiResponse {
         offset: u32,
         result: ApiResult<Page<Episode>>,
     },
-    /// Each show with its newest episodes, in the order asked for.
-    HomeEpisodes {
-        generation: u64,
-        result: ApiResult<Vec<(Show, Vec<Episode>)>>,
-    },
     Track {
         id: String,
         result: ApiResult<Track>,
@@ -823,7 +795,7 @@ pub enum Command {
     Api(ApiRequest),
     ApiFinished {
         generation: u64,
-        home_account: Option<AccountId>,
+
         response: Box<ApiResponse>,
         expired: Vec<ApiSource>,
         shared_lease: CredentialLease,
@@ -847,8 +819,10 @@ pub enum Command {
         lease: CredentialLease,
         attempt: u64,
     },
+    RetryWebVerification(ApiSource),
     WebVerificationFailed {
         source: ApiSource,
+        token: Box<crate::auth::StoredToken>,
         lease: CredentialLease,
         attempt: u64,
         error: ApiError,
@@ -951,7 +925,7 @@ pub enum Command {
         generation: u64,
     },
     StoreLikedSongsCache(crate::liked::Cache),
-    /// Read the verified account's last playlist list and Home shelves.
+    /// Read the verified account's last playlist list and top-track previews.
     LoadAccountCaches {
         generation: u64,
     },
@@ -1279,8 +1253,6 @@ pub struct Backend {
     #[cfg(test)]
     album_type_requests: std::sync::Mutex<Vec<Vec<String>>>,
     #[cfg(test)]
-    home_episode_requests: std::sync::Mutex<Vec<(Vec<String>, u64)>>,
-    #[cfg(test)]
     library_cache_stores: std::sync::Mutex<Vec<crate::account_cache::Cache<Vec<Playlist>>>>,
     #[cfg(test)]
     playlist_row_removals: std::sync::Mutex<Vec<(String, Vec<session_reads::RemovedRow>)>>,
@@ -1383,8 +1355,6 @@ impl Backend {
             player_commands: std::sync::Mutex::new(Vec::new()),
             #[cfg(test)]
             album_type_requests: std::sync::Mutex::new(Vec::new()),
-            #[cfg(test)]
-            home_episode_requests: std::sync::Mutex::new(Vec::new()),
             #[cfg(test)]
             library_cache_stores: std::sync::Mutex::new(Vec::new()),
             #[cfg(test)]
@@ -1562,16 +1532,6 @@ impl Backend {
                 .push((id.clone(), *offset, *generation));
         }
         #[cfg(test)]
-        if let ApiRequest::HomeEpisodes { shows, generation } = &request {
-            self.home_episode_requests
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .push((
-                    shows.iter().map(|show| show.id.clone()).collect(),
-                    *generation,
-                ));
-        }
-        #[cfg(test)]
         if let ApiRequest::TopTracks {
             period,
             offset,
@@ -1628,16 +1588,6 @@ impl Backend {
         std::mem::take(
             &mut *self
                 .home_cache_stores
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()),
-        )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn take_home_episode_requests(&self) -> Vec<(Vec<String>, u64)> {
-        std::mem::take(
-            &mut *self
-                .home_episode_requests
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()),
         )
@@ -1929,6 +1879,12 @@ impl PlaylistHeaderLookup {
     }
 }
 
+struct PausedWebVerification {
+    token: crate::auth::StoredToken,
+    retry_at: i64,
+    quota: bool,
+}
+
 struct Worker {
     soloist_output_volume: crate::soloist::OutputVolume,
     soloist: Option<crate::soloist::Handle>,
@@ -1939,6 +1895,7 @@ struct Worker {
     dirs: AppDirs,
     credentials: CredentialStore,
     web_tokens: [Option<Arc<WebTokens>>; 2],
+    paused_web: [Option<PausedWebVerification>; 2],
     playback_grant: Option<Credentials>,
     /// Credentials retained from a connection attempt while offline before
     /// a durable grant has been stored, so recovery can reconnect when the
@@ -1960,8 +1917,8 @@ struct Worker {
     /// Friend activity polls.
     friend_names: Arc<tokio::sync::Mutex<session_reads::FriendNames>>,
     api: Arc<ApiGateway>,
-    made_for_you: Arc<crate::made_for_you::MadeForYou>,
-    new_releases: Arc<crate::new_releases::NewReleases>,
+    api_activity: Arc<NetActivity>,
+
     connect: Arc<crate::sonos::Controller>,
     /// Reopening or refreshing the picker reuses an in-flight browse.
     receiver_discovery: Option<tokio::task::JoinHandle<()>>,
@@ -2080,6 +2037,7 @@ impl Worker {
             #[cfg(test)]
             credentials: CredentialStore::in_memory(dirs.clone()),
             web_tokens: [None, None],
+            paused_web: [None, None],
             playback_grant: None,
             pending_playback_grant: None,
             restore_pending: [false; 3],
@@ -2093,9 +2051,9 @@ impl Worker {
             engine_config,
             engine_proxy: None,
             web_client_id,
-            api: Arc::new(ApiGateway::new(http.clone(), activity)),
-            made_for_you: Arc::new(crate::made_for_you::MadeForYou::new(http.clone())),
-            new_releases: Arc::new(crate::new_releases::NewReleases::new(http.clone())),
+            api: Arc::new(ApiGateway::new(http.clone(), activity.clone())),
+            api_activity: activity,
+
             connect: Arc::default(),
             receiver_discovery: None,
             background_session: Arc::new(tokio::sync::Semaphore::new(4)),
@@ -2147,9 +2105,8 @@ impl Worker {
     /// Build before replacing either transport configuration. A rejected
     /// change leaves the existing connection in place and is reported to the UI.
     fn apply_proxy(&mut self, proxy: ProxyConfig) -> Result<bool, String> {
-        let client = crate::http::build_client(&proxy)?;
+        self.http.replace_proxy(&proxy)?;
         let restart = self.engine_proxy != proxy.librespot_url();
-        self.http.replace(client);
         crate::updates::forget_updater();
         self.engine_config.proxy = proxy;
         Ok(restart)
@@ -2280,6 +2237,12 @@ impl Worker {
     }
 
     async fn run(&mut self, mut commands: mpsc::UnboundedReceiver<Command>) {
+        self.api_activity
+            .limits
+            .load(&self.dirs.spotify_limits_file())
+            .await;
+        let activity = self.api_activity.clone();
+        let diagnostics = tokio::spawn(async move { activity.diagnostics.report().await });
         let (cache_writes, cache_write_receiver) = mpsc::channel(1);
         let cache_writer = tokio::spawn(store_playlist_caches(
             cache_write_receiver,
@@ -2593,14 +2556,14 @@ impl Worker {
                     self.search_tasks.push(task);
                 }
                 Command::Api(request) => {
-                    if let ApiRequest::PlaybackState { seq } = &request {
+                    if let ApiRequest::PlaybackState { seq, .. } = &request {
                         self.connect.poll_sent(*seq, self.cluster_playing());
                     }
                     self.dispatch(request);
                 }
                 Command::ApiFinished {
                     generation,
-                    home_account,
+
                     response,
                     expired,
                     shared_lease,
@@ -2608,23 +2571,6 @@ impl Worker {
                 } => {
                     if generation != *self.session.borrow() {
                         continue;
-                    }
-                    // Home can finish after a browser reauthorization without
-                    // an explicit sign-out. Bind successful cards to both the
-                    // account and the grants that existed at dispatch.
-                    if let ApiResponse::MadeForYou { generation, .. } = response.as_ref() {
-                        if home_account.is_none() || home_account != self.api.account() {
-                            continue;
-                        }
-                        if !shared_lease.current() || !personal_lease.current() {
-                            // The same account renewed a grant. Retry under its
-                            // current leases so this shelf does not stay loading.
-                            self.dispatch(ApiRequest::MadeForYou {
-                                generation: *generation,
-                                force: false,
-                            });
-                            continue;
-                        }
                     }
                     if expired.iter().any(|source| {
                         if *source == ApiSource::Shared {
@@ -2685,14 +2631,6 @@ impl Worker {
                         } => self.connect.poll_failed(*seq),
                         _ => {}
                     }
-                    if let ApiResponse::MadeForYou {
-                        result, top_mixes, ..
-                    } = response.as_ref()
-                    {
-                        for playlists in [result, top_mixes].into_iter().flatten() {
-                            self.api.observe_playlists(playlists);
-                        }
-                    }
                     self.emit(Event::Api(response));
                 }
                 Command::Accent { url } => self.accent(url),
@@ -2724,14 +2662,20 @@ impl Worker {
                         self.finish_authorization(source);
                     }
                 }
+                Command::RetryWebVerification(source) => self.retry_web_verification(source),
                 Command::WebVerificationFailed {
                     source,
+                    token,
                     lease,
                     attempt,
                     error,
                 } => {
                     if lease.current() {
-                        self.on_web_verification_failed(source, error);
+                        if let ApiError::RetryAfter { quota, retry_at } = error {
+                            self.pause_web_verification(source, *token, retry_at, quota);
+                        } else {
+                            self.on_web_verification_failed(source, error);
+                        }
                     }
                     if self.authorization_attempt == attempt {
                         self.finish_authorization(source);
@@ -3097,6 +3041,11 @@ impl Worker {
         self.stop_soloist().await;
         drop(cache_writes);
         let _ = cache_writer.await;
+        diagnostics.abort();
+        self.session.send_modify(|session| *session += 1);
+        self.api_activity.diagnostics.drain().await;
+        self.api_activity.diagnostics.flush();
+        self.api_activity.limits.flush();
     }
 
     async fn stop_soloist(&mut self) {
@@ -3183,7 +3132,7 @@ impl Worker {
                     || self.web_client_id.as_deref() == Some(token.client_id.as_str())
                 {
                     if token.has_scopes(crate::auth::WEB_SCOPES) {
-                        if !self.signed_in {
+                        if !self.signed_in && !self.show_paused_verification() {
                             self.emit(Event::Auth(AuthStatus::Connecting));
                         }
                         self.on_web_signed_in(source, token);
@@ -3245,13 +3194,20 @@ impl Worker {
             source,
             self.storage_notice(lease.clone()),
         );
+        self.paused_web[web_slot(source).index()] = None;
         self.web_tokens[web_slot(source).index()] = Some(tokens.clone());
         self.api
             .begin_verification(source, TokenProvider::Web(tokens));
+        self.verify_web(source, token);
+    }
+
+    fn verify_web(&self, source: ApiSource, token: crate::auth::StoredToken) {
+        let lease = self.credentials.lease(web_slot(source));
         let client = self.api.verification_client(source);
         let gateway = Arc::clone(&self.api);
         let commands = self.commands.clone();
         let attempt = self.authorization_attempt;
+        let mut session = self.session.subscribe();
         tokio::spawn(async move {
             let mut wait = Duration::from_secs(2);
             let error = loop {
@@ -3259,7 +3215,13 @@ impl Worker {
                     let _ = commands.send(Command::SignInEnded { source, attempt });
                     return;
                 }
-                match crate::api::client::unseen(client.me()).await {
+                let result = tokio::select! {
+                    _ = session.changed() => return,
+                    result = crate::api::client::unseen(crate::api::client::with_trigger(
+                        "sign-in-verification", false, client.me(),
+                    )) => result,
+                };
+                match result {
                     Ok(user) => {
                         let _ = commands.send(Command::WebVerified {
                             source,
@@ -3271,10 +3233,14 @@ impl Worker {
                         return;
                     }
                     Err(error @ ApiError::SignInExpired { .. }) => break error,
+                    Err(error) if error.is_limited() => break error,
                     Err(error) if error.status().is_some_and(|status| status < 500) => break error,
                     Err(error) => {
                         log::warn!("Spotify sign-in verification will retry: {error}");
-                        tokio::time::sleep(wait).await;
+                        tokio::select! {
+                            _ = session.changed() => return,
+                            _ = tokio::time::sleep(wait) => {}
+                        }
                         wait = (wait * 2).min(Duration::from_secs(60));
                         if !matches!(gateway.state(source), SessionState::Authorizing) {
                             let _ = commands.send(Command::SignInEnded { source, attempt });
@@ -3289,6 +3255,7 @@ impl Worker {
             }
             let _ = commands.send(Command::WebVerificationFailed {
                 source,
+                token: Box::new(token),
                 lease,
                 attempt,
                 error,
@@ -3296,8 +3263,69 @@ impl Worker {
         });
     }
 
+    fn pause_web_verification(
+        &mut self,
+        source: ApiSource,
+        token: crate::auth::StoredToken,
+        retry_at: i64,
+        quota: bool,
+    ) {
+        self.paused_web[web_slot(source).index()] = Some(PausedWebVerification {
+            token,
+            retry_at,
+            quota,
+        });
+        // Wake routing waiters so a verified grant can continue serving them.
+        // Keep this client and its refreshed token for an explicit retry.
+        self.api.set_state(source, SessionState::Unavailable);
+        if self.api.account().is_none() {
+            self.show_paused_verification();
+        } else {
+            self.emit(Event::Error(
+                ApiError::RetryAfter { quota, retry_at }.to_string(),
+            ));
+        }
+    }
+
+    fn show_paused_verification(&self) -> bool {
+        let paused = [ApiSource::Personal, ApiSource::Shared]
+            .into_iter()
+            .find_map(|source| {
+                self.paused_web[web_slot(source).index()]
+                    .as_ref()
+                    .map(|pending| (source, pending))
+            });
+        if let Some((source, pending)) = paused {
+            self.emit(Event::Auth(AuthStatus::VerificationPaused {
+                source,
+                retry_at: pending.retry_at,
+                quota: pending.quota,
+            }));
+        }
+        paused.is_some()
+    }
+
+    fn retry_web_verification(&mut self, source: ApiSource) {
+        let pending = &mut self.paused_web[web_slot(source).index()];
+        if !pending.as_ref().is_some_and(|pending| {
+            self.api_activity
+                .limits
+                .remaining(pending.retry_at)
+                .is_zero()
+        }) {
+            return;
+        }
+        let pending = pending.take().expect("retry deadline was checked");
+        self.api.set_state(source, SessionState::Authorizing);
+        if self.api.account().is_none() {
+            self.emit(Event::Auth(AuthStatus::Connecting));
+        }
+        self.verify_web(source, pending.token);
+    }
+
     fn forget_web_grant(&mut self, source: ApiSource) {
         let slot = web_slot(source);
+        self.paused_web[slot.index()] = None;
         if let Err(error) = self.credentials.revoke(slot) {
             self.emit(Event::Error(error.to_string()));
         }
@@ -3342,6 +3370,9 @@ impl Worker {
         };
         if !other_ready {
             self.signed_in = false;
+            if self.show_paused_verification() {
+                return;
+            }
             self.emit(Event::Auth(match problem {
                 Some(problem) => AuthStatus::Refused(problem),
                 None => AuthStatus::Failed(message.clone()),
@@ -3448,6 +3479,8 @@ impl Worker {
             // The same steps as choosing another app in Settings, which also
             // starts its sign-in.
             self.configure_personal_web_app(client_id);
+        } else if self.paused_web[CredentialSlot::Personal.index()].is_some() {
+            self.retry_web_verification(ApiSource::Personal);
         } else {
             self.sign_in_source(ApiSource::Personal);
         }
@@ -3585,6 +3618,7 @@ impl Worker {
         }
         self.delete_stored_grant(CredentialSlot::Personal);
         self.web_tokens[CredentialSlot::Personal.index()] = None;
+        self.paused_web[CredentialSlot::Personal.index()] = None;
         self.web_client_id = client_id;
         self.api.clear(ApiSource::Personal);
         self.emit(Event::WebApp { client_id: None });
@@ -3616,9 +3650,9 @@ impl Worker {
         self.spotify_restore_started = true;
         self.cancel_search();
         self.signed_in = false;
+        self.paused_web = [None, None];
         self.rootlist_pending = false;
-        self.made_for_you = Arc::new(crate::made_for_you::MadeForYou::new(self.http.clone()));
-        self.new_releases = Arc::new(crate::new_releases::NewReleases::new(self.http.clone()));
+
         self.session.send_modify(|generation| *generation += 1);
         // Friends' names belong to the account that read them.
         self.friend_names = Arc::default();
@@ -5185,13 +5219,7 @@ impl Worker {
                 handle.client.clone()
             });
         let api = Arc::clone(&self.api);
-        let made_for_you = Arc::clone(&self.made_for_you);
-        let new_releases = Arc::clone(&self.new_releases);
-        let home_account = if matches!(request, ApiRequest::MadeForYou { .. }) {
-            api.account()
-        } else {
-            None
-        };
+
         let connect = Arc::clone(&self.connect);
         let shared_lease = self.credentials.lease(CredentialSlot::Shared);
         let personal_lease = self.credentials.lease(CredentialSlot::Personal);
@@ -5223,14 +5251,18 @@ impl Worker {
                         };
                         return (response, Vec::new());
                     }
-                    handle(&api, &made_for_you, &new_releases, &connect, engine.as_deref(), &background_session, request).await
+                    let (trigger, skip_wait) = request.web_trigger();
+                    crate::api::client::with_trigger(
+                        trigger, skip_wait,
+                        handle(&api, &connect, engine.as_deref(), &background_session, request),
+                    ).await
                 } => result,
             };
             // Apply completion on the command loop. A late response cannot
             // clear or repopulate a session created after sign-out.
             let _ = commands.send(Command::ApiFinished {
                 generation,
-                home_account,
+
                 response: Box::new(response),
                 expired,
                 shared_lease,
@@ -5304,7 +5336,6 @@ fn operation_for(api: &ApiGateway, request: &ApiRequest) -> Operation {
         | ApiRequest::AddManyToQueue { .. } => Operation::Playback,
         ApiRequest::RecentlyPlayed { .. }
         | ApiRequest::TopTracks { .. }
-        | ApiRequest::TopArtists { .. }
         | ApiRequest::SavedTracks { .. }
         | ApiRequest::SavedAlbums { .. }
         | ApiRequest::FollowedArtists { .. }
@@ -5321,11 +5352,7 @@ fn operation_for(api: &ApiGateway, request: &ApiRequest) -> Operation {
         }
         ApiRequest::MyPlaylists { .. } => Operation::PlaylistLibrary,
         ApiRequest::CreatePlaylist { .. } => Operation::PlaylistCreation,
-        ApiRequest::MadeForYou { .. } | ApiRequest::SearchPlaylists { .. } => {
-            Operation::PlaylistSearch
-        }
-        ApiRequest::NewReleases { .. } => Operation::UserData,
-        ApiRequest::NewReleaseTracks { .. } => Operation::Catalog,
+        ApiRequest::SearchPlaylists { .. } => Operation::PlaylistSearch,
         ApiRequest::HiddenSongs { .. } | ApiRequest::SetHiddenInPlaylist { .. } => {
             Operation::UserData
         }
@@ -5355,7 +5382,6 @@ fn operation_for(api: &ApiGateway, request: &ApiRequest) -> Operation {
         }
         ApiRequest::ArtistTopTracks { .. } => Operation::ArtistTopTracks,
         ApiRequest::RelatedArtists { .. } => Operation::RelatedArtists,
-        ApiRequest::Recommendations { .. } => Operation::UnsupportedDevelopmentMode,
         ApiRequest::Artist { .. }
         | ApiRequest::ArtistAlbums { .. }
         | ApiRequest::Album { .. }
@@ -5363,7 +5389,6 @@ fn operation_for(api: &ApiGateway, request: &ApiRequest) -> Operation {
         | ApiRequest::AlbumQueueTracks { .. }
         | ApiRequest::Show { .. }
         | ApiRequest::ShowEpisodes { .. }
-        | ApiRequest::HomeEpisodes { .. }
         | ApiRequest::Track { .. }
         | ApiRequest::Episode { .. } => Operation::Catalog,
     }
@@ -5372,13 +5397,6 @@ fn operation_for(api: &ApiGateway, request: &ApiRequest) -> Operation {
 /// Records returned playlist ownership for later metadata and item routing.
 fn observe_playlists(api: &ApiGateway, response: &ApiResponse) {
     match response {
-        ApiResponse::MadeForYou {
-            result, top_mixes, ..
-        } => {
-            for playlists in [result, top_mixes].into_iter().flatten() {
-                api.observe_playlists(playlists);
-            }
-        }
         ApiResponse::MyPlaylists {
             result: Ok(page), ..
         } => api.observe_playlists(&page.items),
@@ -5437,161 +5455,6 @@ fn observe_playlists(api: &ApiGateway, response: &ApiResponse) {
     }
 }
 
-const SHARED_MADE_FOR_YOU_TERMS: [&str; 4] =
-    ["Discover Weekly", "Release Radar", "Daily Mix", "daylist"];
-const UNSUPPORTED_DJ_URI: &str = "spotify:playlist:37i9dQZF1EYkqdzj48dyYq";
-
-/// Search is an approximation, used only when Spotify's personalized Home
-/// section cannot be read.
-/// Releases from Spotify's own new-releases feed over the playback session,
-/// or, when that cannot answer, from the Web API's followed artists.
-async fn read_new_releases(
-    api: &ApiGateway,
-    new_releases: &crate::new_releases::NewReleases,
-    engine: Option<&Engine>,
-    background_session: &tokio::sync::Semaphore,
-) -> ApiResult<Vec<Album>> {
-    if let Some(engine) = engine {
-        let _permit = background_session.acquire().await.ok();
-        match new_releases.feed(engine.session()).await {
-            Ok(albums) => {
-                log::debug!("Spotify route operation=NewReleases source=session");
-                return Ok(albums);
-            }
-            Err(error) => {
-                log::warn!("New releases session read failed; asking the Web API: {error}");
-            }
-        }
-    }
-    let account = api.account().map(|account| account.as_str().to_owned());
-    if let Some(account) = &account
-        && let Some(albums) = new_releases.cached_fallback(account).await
-    {
-        return Ok(albums);
-    }
-    let albums = followed_artist_releases(api).await?;
-    if let Some(account) = &account {
-        new_releases.keep_fallback(account, &albums).await;
-    }
-    log::debug!("Spotify route operation=NewReleases source=web-api");
-    Ok(albums)
-}
-
-/// The latest albums and singles of the first followed artists, merged.
-async fn followed_artist_releases(api: &ApiGateway) -> ApiResult<Vec<Album>> {
-    let client = api.client_for(Operation::UserData).await?;
-    let mut artists = Vec::new();
-    let mut after: Option<String> = None;
-    while artists.len() < crate::new_releases::FALLBACK_ARTISTS {
-        let page = client.followed_artists(after.as_deref(), 50).await?;
-        let next = page.cursors.and_then(|cursors| cursors.after);
-        let empty = page.items.is_empty();
-        artists.extend(page.items);
-        match next {
-            Some(next) if !empty => after = Some(next),
-            _ => break,
-        }
-    }
-    artists.truncate(crate::new_releases::FALLBACK_ARTISTS);
-    let catalog = api.client_for(Operation::Catalog).await?;
-    let _permit = catalog.background_permit().await;
-    let mut reads = tokio::task::JoinSet::new();
-    for artist in artists {
-        let catalog = Arc::clone(&catalog);
-        reads.spawn(async move {
-            catalog
-                .artist_albums(&artist.id, "album,single", 0, NEW_RELEASES_PER_ARTIST)
-                .await
-        });
-    }
-    let mut pages = Vec::new();
-    let mut failure = None;
-    while let Some(joined) = reads.join_next().await {
-        let Ok(result) = joined else {
-            continue;
-        };
-        match result {
-            Ok(page) => pages.push(page.items),
-            // One artist gone answers alone; a rate limit, quota or lost
-            // sign-in would answer the same for every artist left.
-            Err(error) => {
-                let stop = !matches!(error, ApiError::Status { .. } | ApiError::Decode(_));
-                failure.get_or_insert(error);
-                if stop {
-                    reads.abort_all();
-                    break;
-                }
-            }
-        }
-    }
-    match failure {
-        Some(error) if pages.is_empty() => Err(error),
-        _ => Ok(crate::new_releases::merge_artist_releases(pages)),
-    }
-}
-
-/// The songs of the releases on the New releases page, over the playback
-/// session when it can answer, otherwise album by album from the Web API.
-async fn read_new_release_tracks(
-    api: &ApiGateway,
-    engine: Option<&Engine>,
-    background_session: &tokio::sync::Semaphore,
-    albums: &[Album],
-) -> ApiResult<Vec<Track>> {
-    if let Some(engine) = engine {
-        let _permit = background_session.acquire().await.ok();
-        match session_reads::album_tracks(engine.session(), albums).await {
-            Ok(tracks) => return Ok(tracks),
-            Err(session_reads::Failure::Definitive(error)) => return Err(error),
-            Err(session_reads::Failure::Retry(error)) => {
-                log::debug!("new release songs session read failed: {error}; asking the Web API");
-            }
-        }
-    }
-    let catalog = api.client_for(Operation::Catalog).await?;
-    let _permit = catalog.background_permit().await;
-    let mut reads = tokio::task::JoinSet::new();
-    for (index, album) in albums.iter().cloned().enumerate() {
-        let catalog = Arc::clone(&catalog);
-        reads.spawn(async move {
-            let result = catalog.album_tracks(&album.id, 0, 50).await;
-            (index, album, result)
-        });
-    }
-    let mut answers = Vec::new();
-    let mut failure = None;
-    while let Some(joined) = reads.join_next().await {
-        let Ok((index, album, result)) = joined else {
-            continue;
-        };
-        match result {
-            Ok(page) => answers.push((index, album, page.items)),
-            Err(error) => {
-                let stop = !matches!(error, ApiError::Status { .. } | ApiError::Decode(_));
-                failure.get_or_insert(error);
-                if stop {
-                    reads.abort_all();
-                    break;
-                }
-            }
-        }
-    }
-    answers.sort_by_key(|(index, ..)| *index);
-    let tracks: Vec<Track> = answers
-        .into_iter()
-        .flat_map(|(_, album, tracks)| {
-            tracks.into_iter().map(move |mut track| {
-                track.album = Some(album.clone());
-                track
-            })
-        })
-        .collect();
-    match failure {
-        Some(error) if tracks.is_empty() => Err(error),
-        _ => Ok(tracks),
-    }
-}
-
 /// The playback session of the signed-in account, for what only it can do.
 fn playback_session<'a>(
     api: &ApiGateway,
@@ -5606,149 +5469,13 @@ fn playback_session<'a>(
         })
 }
 
-async fn shared_made_for_you(api: &ApiGateway) -> ApiResult<Vec<Playlist>> {
-    let client = api.client_for(Operation::PlaylistSearch).await?;
-    let _background_permit = client.background_permit().await;
-    let mut playlists = Vec::new();
-    let mut seen = HashSet::new();
-    for term in SHARED_MADE_FOR_YOU_TERMS {
-        let results = client.search(term, &["playlist"]).await?;
-        let mut matching: Vec<_> = results
-            .playlists
-            .into_iter()
-            .flat_map(|page| page.items)
-            .filter(|playlist| shared_made_for_you_match(playlist, term))
-            .filter(|playlist| seen.insert(playlist.name.to_ascii_lowercase()))
-            .take(6)
-            .collect();
-        playlists.append(&mut matching);
-    }
-    log::debug!("Spotify route operation=MadeForYou source=shared-fallback");
-    Ok(playlists)
-}
-
-/// Accepts only Spotify-owned fallback matches with supported playlist URIs.
-fn shared_made_for_you_match(playlist: &Playlist, term: &str) -> bool {
-    let name = playlist.name.trim();
-    let matches_name = name.eq_ignore_ascii_case(term)
-        || (term == "Daily Mix"
-            && name.strip_prefix("Daily Mix ").is_some_and(|number| {
-                !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit())
-            }));
-    matches_name
-        && playlist.uri != UNSUPPORTED_DJ_URI
-        && playlist.owner.id.as_deref() == Some("spotify")
-}
-
-/// Searches through the shared app only when the playback-session read fails.
-async fn with_shared_made_for_you_fallback<F, Fut>(
-    session_result: ApiResult<Vec<Playlist>>,
-    fallback: F,
-) -> (ApiResult<Vec<Playlist>>, bool, Vec<ApiSource>)
-where
-    F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = ApiResult<Vec<Playlist>>>,
-{
-    match session_result {
-        Ok(playlists) => (Ok(playlists), true, Vec::new()),
-        Err(error) => {
-            let mut expired = Vec::new();
-            if let ApiError::SignInExpired { api_source } = &error {
-                expired.push(*api_source);
-            }
-            log::warn!("Made for you session read failed; trying shared search fallback: {error}");
-            let result = fallback().await;
-            if let Err(ApiError::SignInExpired { api_source }) = &result
-                && !expired.contains(api_source)
-            {
-                expired.push(*api_source);
-            }
-            (result, false, expired)
-        }
-    }
-}
-
-/// Tries the session Home route before the shared fallback and routes other API work.
 async fn handle(
     api: &ApiGateway,
-    made_for_you: &crate::made_for_you::MadeForYou,
-    new_releases: &crate::new_releases::NewReleases,
     connect: &crate::sonos::Controller,
     engine: Option<&Engine>,
     background_session: &tokio::sync::Semaphore,
     request: ApiRequest,
 ) -> (ApiResponse, Vec<ApiSource>) {
-    if let ApiRequest::MadeForYou { generation, force } = request {
-        let shelves = match engine
-            .filter(|engine| same_account(&engine.session().username(), api.account().as_ref()))
-        {
-            Some(engine) => {
-                let _background_permit = background_session.acquire().await.ok();
-                let playback_account = engine.session().username();
-                made_for_you
-                    .load(engine.session(), force, || {
-                        api.home_context_token(&playback_account)
-                    })
-                    .await
-            }
-            None => Err(ApiError::Status {
-                status: 503,
-                message: "The playback session is unavailable for Made for you.".into(),
-            }),
-        };
-        let (session_result, top_mixes) = match shelves {
-            Ok(shelves) => {
-                if let Err(error) = &shelves.top_mixes {
-                    log::warn!("Your top mixes session read failed: {error}");
-                }
-                (Ok(shelves.made_for_you), shelves.top_mixes)
-            }
-            Err(error) => (Err(error.clone()), Err(error)),
-        };
-        let (result, personalized, expired) =
-            with_shared_made_for_you_fallback(session_result, || async {
-                shared_made_for_you(api).await
-            })
-            .await;
-        return (
-            ApiResponse::MadeForYou {
-                generation,
-                personalized,
-                result,
-                top_mixes,
-            },
-            expired,
-        );
-    }
-    let session_engine =
-        engine.filter(|engine| same_account(&engine.session().username(), api.account().as_ref()));
-    if let ApiRequest::NewReleases { generation } = request {
-        let mut expired = Vec::new();
-        let result =
-            match read_new_releases(api, new_releases, session_engine, background_session).await {
-                Err(ApiError::SignInExpired { api_source }) => {
-                    expired.push(api_source);
-                    Err(ApiError::SignInExpired { api_source })
-                }
-                result => result,
-            };
-        return (ApiResponse::NewReleases { generation, result }, expired);
-    }
-    if let ApiRequest::NewReleaseTracks { albums, generation } = request {
-        let mut expired = Vec::new();
-        let result =
-            match read_new_release_tracks(api, session_engine, background_session, &albums).await {
-                Err(ApiError::SignInExpired { api_source }) => {
-                    expired.push(api_source);
-                    Err(ApiError::SignInExpired { api_source })
-                }
-                result => result,
-            };
-        return (
-            ApiResponse::NewReleaseTracks { generation, result },
-            expired,
-        );
-    }
     if let ApiRequest::HiddenSongs { generation } = request {
         let result = match playback_session(api, engine) {
             Ok(session) => {
@@ -5793,7 +5520,7 @@ async fn handle(
     // A session whose long-lived connection has dropped still answers over
     // its HTTP client, so the engine's presence is the only liveness test;
     // a read the session truly cannot make falls back to the Web API below.
-    if (api.session_serves(operation) || library_over_session(api, operation).await)
+    if (api.session_serves(operation) || library_over_session(api, operation))
         && let Some(engine) = engine
             .filter(|engine| same_account(&engine.session().username(), api.account().as_ref()))
     {
@@ -5848,7 +5575,7 @@ async fn handle(
     let response = match request {
         ApiRequest::Me => ApiResponse::Me(routed!(me())),
         ApiRequest::Devices => ApiResponse::Devices(routed!(devices())),
-        ApiRequest::PlaybackState { seq } => ApiResponse::PlaybackState {
+        ApiRequest::PlaybackState { seq, .. } => ApiResponse::PlaybackState {
             seq,
             result: routed!(playback_state()),
         },
@@ -5857,12 +5584,10 @@ async fn handle(
             result: routed!(queue()),
         },
         ApiRequest::RecentlyPlayed {
-            who,
             generation,
             before,
             limit,
         } => ApiResponse::RecentlyPlayed {
-            who,
             generation,
             limit,
             result: routed!(recently_played(limit, None, before.as_deref())),
@@ -5883,23 +5608,9 @@ async fn handle(
             full,
             generation,
         },
-        ApiRequest::TopArtists { generation } => ApiResponse::TopArtists {
-            generation,
-            result: routed!(top_artists("medium_term", 20)).map(|page| page.items),
-        },
-        ApiRequest::Recommendations {
-            seed_tracks,
-            seed_artists,
-            generation,
-        } => ApiResponse::Recommendations {
-            generation,
-            result: routed!(recommendations(&seed_tracks, &seed_artists, 20)),
-        },
-        ApiRequest::MadeForYou { .. }
-        | ApiRequest::NewReleases { .. }
-        | ApiRequest::NewReleaseTracks { .. }
-        | ApiRequest::HiddenSongs { .. }
-        | ApiRequest::SetHiddenInPlaylist { .. } => unreachable!("handled before Web API routing"),
+        ApiRequest::HiddenSongs { .. } | ApiRequest::SetHiddenInPlaylist { .. } => {
+            unreachable!("handled before Web API routing")
+        }
         ApiRequest::MyPlaylists { offset, generation } => ApiResponse::MyPlaylists {
             offset,
             generation,
@@ -6171,61 +5882,6 @@ async fn handle(
             id,
             offset,
         },
-        ApiRequest::HomeEpisodes {
-            shows: asked,
-            generation,
-        } => {
-            let mut answers = Vec::new();
-            let mut failure = selected.as_ref().err().cloned();
-            let mut reads = tokio::task::JoinSet::new();
-            if let Ok(client) = &selected {
-                for (index, show) in asked.into_iter().enumerate() {
-                    let client = Arc::clone(client);
-                    reads.spawn(async move {
-                        let result = client
-                            .show_episodes(&show.id, 0, HOME_EPISODES_PER_SHOW)
-                            .await;
-                        (index, show, result)
-                    });
-                }
-            }
-            while let Some(joined) = reads.join_next().await {
-                // A read that panicked has already reported it; the others
-                // still answer for their own shows.
-                let Ok((index, show, result)) = joined else {
-                    continue;
-                };
-                match result {
-                    Ok(page) => answers.push((index, show, page.items)),
-                    // A show that is gone answers on its own; a rate limit,
-                    // an exhausted quota or a lost sign-in would answer the
-                    // same for every show still to come, so stop the rest.
-                    Err(error) => {
-                        if let ApiError::SignInExpired { api_source } = &error {
-                            expired.set(Some(*api_source));
-                        }
-                        let stop = !matches!(error, ApiError::Status { .. } | ApiError::Decode(_));
-                        failure.get_or_insert(error);
-                        if stop {
-                            reads.abort_all();
-                            break;
-                        }
-                    }
-                }
-            }
-            answers.sort_by_key(|(index, ..)| *index);
-            let shows: Vec<_> = answers
-                .into_iter()
-                .map(|(_, show, items)| (show, items))
-                .collect();
-            ApiResponse::HomeEpisodes {
-                generation,
-                result: match failure {
-                    Some(error) if shows.is_empty() => Err(error),
-                    _ => Ok(shows),
-                },
-            }
-        }
         ApiRequest::Track { id } => ApiResponse::Track {
             result: routed!(track(&id)),
             id,
@@ -6468,8 +6124,8 @@ const SESSION_READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// answer now, because it is still verifying sign-in or waiting out a rate
 /// limit (#698, #816). A personal app lists only part of it, leaving out
 /// Spotify's own playlists, so it is no substitute.
-async fn library_over_session(api: &ApiGateway, operation: Operation) -> bool {
-    operation == Operation::PlaylistLibrary && !api.shared_available().await
+fn library_over_session(api: &ApiGateway, operation: Operation) -> bool {
+    operation == Operation::PlaylistLibrary && !api.shared_library_available()
 }
 
 /// Answers a supported read over the streaming session. `None` when the
@@ -8495,7 +8151,7 @@ mod authorization_tests {
         let _ = events.try_iter().collect::<Vec<_>>();
         let finished = |worker: &Worker, expired: ApiSource| Command::ApiFinished {
             generation: *worker.session.borrow(),
-            home_account: None,
+
             response: Box::new(ApiResponse::Me(Err(ApiError::SignInExpired {
                 api_source: expired,
             }))),
@@ -8654,6 +8310,107 @@ mod authorization_tests {
     }
 
     #[test]
+    fn quota_paused_verification_reuses_the_grant_after_the_deadline() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (runtime, mut worker, events) = worker("quota-pause-and-retry");
+        runtime.block_on(async {
+            let (send, mut commands) = tokio::sync::mpsc::unbounded_channel();
+            worker.commands = send;
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let source = ApiSource::Personal;
+            worker.api.set_verification_endpoint(
+                source,
+                format!("http://{}", listener.local_addr().unwrap()),
+            );
+            let server = tokio::spawn(async move {
+                for (status, body) in [
+                    (
+                        "429 Too Many Requests",
+                        r#"{"error":{"reason":"QUOTA_EXCEEDED"}}"#,
+                    ),
+                    ("200 OK", r#"{"id":"alice","display_name":"Alice"}"#),
+                ] {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let mut request = [0; 4096];
+                    let size = socket.read(&mut request).await.unwrap();
+                    assert!(String::from_utf8_lossy(&request[..size]).starts_with("GET /me "));
+                    socket
+                        .write_all(
+                            format!(
+                                "HTTP/1.1 {status}
+Retry-After: 60
+Content-Length: {}
+Connection: close
+
+{body}",
+                                body.len()
+                            )
+                            .as_bytes(),
+                        )
+                        .await
+                        .unwrap();
+                }
+            });
+            let token = crate::auth::StoredToken {
+                client_id: "local-mock-id".into(),
+                access_token: "local-mock-access".into(),
+                expires_at: u64::MAX,
+                ..Default::default()
+            };
+            worker.web_client_id = Some(token.client_id.clone());
+            worker.on_web_signed_in(source, token);
+            let Some(Command::WebVerificationFailed {
+                token,
+                error:
+                    ApiError::RetryAfter {
+                        quota: true,
+                        retry_at,
+                    },
+                ..
+            }) = tokio::time::timeout(Duration::from_secs(5), commands.recv())
+                .await
+                .unwrap()
+            else {
+                panic!("quota must end verification");
+            };
+            worker.pause_web_verification(source, *token, retry_at, true);
+            assert!(events.try_iter().any(|event| matches!(
+                event,
+                Event::Auth(AuthStatus::VerificationPaused { quota: true, .. })
+            )));
+            worker.retry_web_verification(source);
+            assert!(matches!(
+                worker.api.state(source),
+                SessionState::Unavailable
+            ));
+            assert!(!worker.signed_in);
+            // Move past the backoff without replacing the retained client.
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(61)).await;
+            tokio::time::resume();
+            worker.retry_web_verification(source);
+            assert!(matches!(
+                worker.api.state(source),
+                SessionState::Authorizing
+            ));
+            assert!(
+                worker.cancel_signin.is_none(),
+                "the browser flow was not used"
+            );
+            let Some(Command::WebVerified { token, user, .. }) =
+                tokio::time::timeout(Duration::from_secs(5), commands.recv())
+                    .await
+                    .unwrap()
+            else {
+                panic!("explicit retry must verify the saved grant");
+            };
+            worker.on_web_verified(source, *token, *user);
+            assert!(worker.signed_in);
+            server.await.unwrap();
+        });
+    }
+
+    #[test]
     fn old_api_and_verification_errors_cannot_sign_out_a_new_session() {
         let (runtime, mut worker, events) = worker("old-api-after-sign-in");
         let _entered = runtime.enter();
@@ -8668,7 +8425,7 @@ mod authorization_tests {
         commands
             .send(Command::ApiFinished {
                 generation,
-                home_account: None,
+
                 response: Box::new(ApiResponse::Me(Err(ApiError::SignInExpired {
                     api_source: ApiSource::Shared,
                 }))),
@@ -8680,6 +8437,7 @@ mod authorization_tests {
         commands
             .send(Command::WebVerificationFailed {
                 source: ApiSource::Shared,
+                token: Box::default(),
                 lease: shared,
                 attempt: 0,
                 error: ApiError::SignInExpired {
@@ -8818,137 +8576,6 @@ mod authorization_tests {
                 result: Err(_),
                 ..
             }
-        )));
-    }
-
-    /// Successful fallback cards still revoke the expired personal grant on the command loop.
-    #[test]
-    fn successful_home_fallback_clears_only_the_expired_personal_grant() {
-        let (runtime, mut worker, events) = worker("home-fallback-expiration");
-        let _entered = runtime.enter();
-        for source in [ApiSource::Shared, ApiSource::Personal] {
-            worker.api.install(source, AccountId::new("alice")).unwrap();
-        }
-        let personal_lease = worker.credentials.lease(CredentialSlot::Personal);
-        let (commands, receiver) = mpsc::unbounded_channel();
-        commands
-            .send(Command::ApiFinished {
-                generation: *worker.session.borrow(),
-                home_account: Some(AccountId::new("alice")),
-                response: Box::new(ApiResponse::MadeForYou {
-                    generation: 1,
-                    personalized: false,
-                    result: Ok(Vec::new()),
-                    top_mixes: Err(ApiError::RateLimited),
-                }),
-                expired: vec![ApiSource::Personal],
-                shared_lease: worker.credentials.lease(CredentialSlot::Shared),
-                personal_lease: personal_lease.clone(),
-            })
-            .unwrap();
-        commands.send(Command::Shutdown).unwrap();
-        runtime.block_on(worker.run(receiver));
-        assert!(!personal_lease.current());
-        assert!(!worker.api.personal_ready());
-        assert_eq!(worker.api.account(), Some(AccountId::new("alice")));
-        assert!(events.try_iter().any(|event| matches!(
-            event, Event::Api(response) if matches!(response.as_ref(),
-                ApiResponse::MadeForYou { personalized: false, result: Ok(_), .. })
-        )));
-    }
-
-    /// A Home answer cannot cross account replacement or grant renewal without sign-out.
-    #[test]
-    fn late_home_answers_are_discarded_after_reauthorization() {
-        for replace_account in [false, true] {
-            let (runtime, mut worker, events) = worker("late-home-reauthorization");
-            let _entered = runtime.enter();
-            worker
-                .api
-                .install(ApiSource::Shared, AccountId::new("alice"))
-                .unwrap();
-            let shared_lease = worker.credentials.lease(CredentialSlot::Shared);
-            let personal_lease = worker.credentials.lease(CredentialSlot::Personal);
-            if replace_account {
-                worker.api.clear(ApiSource::Shared);
-                worker
-                    .api
-                    .install(ApiSource::Shared, AccountId::new("bob"))
-                    .unwrap();
-            } else {
-                worker.credentials.invalidate(CredentialSlot::Shared);
-            }
-            let (commands, receiver) = mpsc::unbounded_channel();
-            commands
-                .send(Command::ApiFinished {
-                    generation: *worker.session.borrow(),
-                    home_account: Some(AccountId::new("alice")),
-                    response: Box::new(ApiResponse::MadeForYou {
-                        generation: 1,
-                        personalized: true,
-                        result: Ok(vec![Playlist {
-                            id: "old-account".into(),
-                            ..Default::default()
-                        }]),
-                        top_mixes: Ok(Vec::new()),
-                    }),
-                    expired: Vec::new(),
-                    shared_lease,
-                    personal_lease,
-                })
-                .unwrap();
-            commands.send(Command::Shutdown).unwrap();
-            runtime.block_on(worker.run(receiver));
-            assert!(
-                events
-                    .try_iter()
-                    .all(|event| !matches!(event, Event::Api(_)))
-            );
-        }
-    }
-
-    /// Top mixes open like Made for you cards once a Home answer names their owner.
-    #[test]
-    fn home_answers_record_top_mix_ownership() {
-        let (runtime, mut worker, events) = worker("home-top-mixes-access");
-        let _entered = runtime.enter();
-        worker
-            .api
-            .install(ApiSource::Shared, AccountId::new("alice"))
-            .unwrap();
-        let mix = Playlist {
-            id: "mix".into(),
-            owner: Owner {
-                id: Some("spotify".into()),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let (commands, receiver) = mpsc::unbounded_channel();
-        commands
-            .send(Command::ApiFinished {
-                generation: *worker.session.borrow(),
-                home_account: Some(AccountId::new("alice")),
-                response: Box::new(ApiResponse::MadeForYou {
-                    generation: 1,
-                    personalized: true,
-                    result: Ok(Vec::new()),
-                    top_mixes: Ok(vec![mix]),
-                }),
-                expired: Vec::new(),
-                shared_lease: worker.credentials.lease(CredentialSlot::Shared),
-                personal_lease: worker.credentials.lease(CredentialSlot::Personal),
-            })
-            .unwrap();
-        commands.send(Command::Shutdown).unwrap();
-        runtime.block_on(worker.run(receiver));
-        assert_eq!(
-            worker.api.playlist_access("mix"),
-            crate::api::PlaylistAccess::External
-        );
-        assert!(events.try_iter().any(|event| matches!(
-            event, Event::Api(response) if matches!(response.as_ref(),
-                ApiResponse::MadeForYou { top_mixes: Ok(mixes), .. } if mixes.len() == 1)
         )));
     }
 
@@ -9891,21 +9518,25 @@ mod session_tests {
             Duration::from_secs(1),
             handle(
                 &api,
-                &crate::made_for_you::MadeForYou::new(crate::http::Http::default()),
-                &crate::new_releases::NewReleases::new(crate::http::Http::default()),
                 &crate::sonos::Controller::default(),
                 None,
                 &background_session,
-                ApiRequest::TopArtists { generation: 7 },
+                ApiRequest::TopTracks {
+                    period: TopPeriod::ShortTerm,
+                    offset: 0,
+                    full: true,
+                    generation: 7,
+                },
             ),
         )
         .await
         .expect("a personal background read must reach its own client");
         assert!(matches!(
             response,
-            ApiResponse::TopArtists {
+            ApiResponse::TopTracks {
                 generation: 7,
-                result: Err(ApiError::NotSignedIn)
+                result: Err(ApiError::NotSignedIn),
+                ..
             }
         ));
         assert!(expired.is_empty());
@@ -10262,87 +9893,6 @@ mod tests {
             .unwrap();
         assert_eq!(crate::lyrics::cached(&none), None, "and gone in a week");
         std::fs::remove_dir_all(root).unwrap();
-    }
-
-    /// Avoids shared playlist search after a successful session read.
-    #[tokio::test]
-    async fn made_for_you_uses_shared_search_only_after_session_failure() {
-        let session_playlist = Playlist {
-            id: "session".into(),
-            ..Default::default()
-        };
-        let (result, personalized, expired) =
-            with_shared_made_for_you_fallback(Ok(vec![session_playlist.clone()]), || async {
-                panic!("the successful session must not search")
-            })
-            .await;
-        assert_eq!(result.unwrap(), vec![session_playlist]);
-        assert!(personalized);
-        assert!(expired.is_empty());
-
-        let (result, personalized, expired) =
-            with_shared_made_for_you_fallback(Err(ApiError::RateLimited), || async {
-                Ok(vec![Playlist {
-                    id: "shared".into(),
-                    ..Default::default()
-                }])
-            })
-            .await;
-        assert_eq!(result.unwrap()[0].id, "shared");
-        assert!(!personalized);
-        assert!(expired.is_empty());
-    }
-
-    /// A successful shared fallback must not conceal a rejected personal grant.
-    #[tokio::test]
-    async fn made_for_you_preserves_expiration_across_fallback_results() {
-        for fallback_error in [None, Some(ApiSource::Shared), Some(ApiSource::Personal)] {
-            let (result, personalized, expired) = with_shared_made_for_you_fallback(
-                Err(ApiError::SignInExpired {
-                    api_source: ApiSource::Personal,
-                }),
-                || async {
-                    match fallback_error {
-                        Some(api_source) => Err(ApiError::SignInExpired { api_source }),
-                        None => Ok(Vec::new()),
-                    }
-                },
-            )
-            .await;
-            assert_eq!(result.is_ok(), fallback_error.is_none());
-            assert!(!personalized);
-            assert_eq!(
-                expired,
-                if fallback_error == Some(ApiSource::Shared) {
-                    vec![ApiSource::Personal, ApiSource::Shared]
-                } else {
-                    vec![ApiSource::Personal]
-                }
-            );
-        }
-    }
-
-    /// Limits fallback results to Spotify-owned lists with playable contexts.
-    #[test]
-    fn shared_suggestions_are_spotify_owned_and_exclude_dj() {
-        let mut playlist = Playlist {
-            name: "Daily Mix 3".into(),
-            uri: "spotify:playlist:mix".into(),
-            ..Default::default()
-        };
-        playlist.owner.id = Some("spotify".into());
-        assert!(shared_made_for_you_match(&playlist, "Daily Mix"));
-        playlist.name = "Daily Mix Party".into();
-        assert!(!shared_made_for_you_match(&playlist, "Daily Mix"));
-        playlist.name = "Daily Mix 3".into();
-        playlist.owner.id = Some("other".into());
-        playlist.owner.display_name = Some("Spotify".into());
-        assert!(!shared_made_for_you_match(&playlist, "Daily Mix"));
-        playlist.owner.id = None;
-        assert!(!shared_made_for_you_match(&playlist, "Daily Mix"));
-        playlist.owner.id = Some("spotify".into());
-        playlist.uri = UNSUPPORTED_DJ_URI.into();
-        assert!(!shared_made_for_you_match(&playlist, "Daily Mix"));
     }
 
     #[tokio::test]

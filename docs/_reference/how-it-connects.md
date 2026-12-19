@@ -25,9 +25,6 @@ Spotifast uses separate credentials for Web API access and local playback:
    is refused as such, a real one for the code, and the sign-in screen says
    which. Spotify's own page shows a redirect URI that does not match and
    never tells the app, so the screen waiting for the browser explains it.
-   Home's **Made for you** shelf first reads the account's actual
-   personalized section over the playback session. Only if that read fails
-   does it try four playlist searches as an approximate fallback.
 2. **A shared grant from before 0.14.2.** Earlier versions signed everyone in
    through one app, which the ncspot project registered. It stopped taking
    new sign-ins in October 2026
@@ -46,28 +43,7 @@ Spotifast uses separate credentials for Web API access and local playback:
    browser approval and keeps an independent reusable credential. Spotify Premium
    is required. While it is signed in, its session also reads the playlists
    a personal app cannot: other people's, Spotify's own among them, and the
-   account's own when there is no personal app. The personalized Made for you
-   shelf needs this active session and a verified Web API grant, preferably
-   personal. Spotify's private Home request receives the Web API access token as
-   its `sp_t` context and the session's Login5 bearer and client token as
-   headers. No token is logged
-   or persisted for this shelf. Its response is kept in memory for ten minutes
-   per account. Visible cards are also saved in the account-scoped Home cache
-   for the next start and removed on sign-out. A manual refresh bypasses the
-   in-memory cache but respects any
-   `Retry-After` cooldown. A failed refresh keeps previously shown cards.
-   If the Home read fails or playback is not set up, a Web API search looks for
-   Spotify-owned playlists named Discover Weekly, Release Radar, Daily Mix,
-   and daylist. The shelf keeps its **Made for you** heading, although search
-   cannot recover the account's Home ordering or every personalized card.
-   The same read also asks for the account's **Your top mixes** section, at
-   the same time, with the same tokens, cache and cooldown; a `Retry-After`
-   from either section pauses both. Search cannot find personal mixes, so
-   that shelf has no fallback and keeps any cards it already shows.
-   When playback becomes ready after Home, the personalized read is retried
-   while existing cards stay visible. Shared rate limits can still prevent
-   this fallback from loading. This
-   private response can change without notice. Radio pages come only from
+   account's own when there is no personal app. Radio pages come only from
    this session: the Web API has no stations. Opening one resolves the
    station and reads its songs' details in one batched request.
    Play counts on album pages and an artist's popular songs come from the
@@ -88,18 +64,18 @@ Spotifast uses separate credentials for Web API access and local playback:
 
 When Soloist plays, **Settings → Spotify Soloist → Spotify access** keeps this separate
 connection available. **Authorize** opens the existing browser approval without
-switching playback to the built-in player. Once connected, missing Made for you,
-listening activity and lyrics can be read again through the session.
+switching playback to the built-in player. Once connected, listening
+activity and lyrics can be read again through the session.
 
 Local playback authorization stays separate from the Web API grants. Its
 browser approval requests only the streaming permission and always shows the
 consent dialog. The playback session uses the account ID verified by a
 Web API grant, so it cannot sign in without one: there is no playback-only
 mode. A verified personal app can complete sign-in while a shared grant's
-verification is still waiting. That verification keeps retrying in the
-background through rate limits without showing the top bar's "Waiting for
-Spotify" spinner, since nothing on screen waits for it. A request waiting for
-shared access that turns out not to exist goes to the personal app.
+verification is still waiting. An ordinary rate limit can delay
+verification for the retry budget, and a quota error ends the attempt. A
+request waiting for shared access that turns out to be unavailable goes to
+the personal app.
 
 Web API sign-in opens the browser only after its local callback port is available. If
 port 8989 is occupied, the sign-in screen keeps the error visible. Close the
@@ -373,23 +349,19 @@ rows are placeholders until their page arrives; scrolling never starts playback.
 [Spotify is being slow](/troubleshooting/#rate-limits) explains rate limits
 for listeners.
 
-Each Web API session has separate concurrency and rate limits. A `Retry-After`
-response pauses only that session. Spotifast routes each request once and
-does not retry it through the other app. A playlist read the librespot session
+Each Web API session has separate concurrency limits. An ordinary
+`Retry-After` pauses that Client ID. A quota error pauses the method and
+endpoint template that returned it for that Client ID. These deadlines
+survive a restart. A request keeps its selected Web API grant. A playlist read the librespot session
 refuses outright, because the playlist is gone or private, is shown as such. A
 dropped connection, a read that takes longer than 30 seconds, or a page whose
 song details Spotify did not supply in full, hands the read to the Web API
 instead of caching rows without songs. A song Spotify no longer has, or
 withholds for legal reasons, is an empty row, as the Web API shows it.
 
-While a shared grant is signed in, the playlist list and fallback Made for you
-searches go through it even when a personal app is set up, because a personal
-app's list leaves out Spotify's own playlists. Without one, they go to the
-personal app, and the playlist list comes from the playback session's
-rootlist whenever local playback is signed in, as described below. While the
-Web API waits out Spotify's limits, the
-sidebar and Home show what they last showed for the account, from the cache
-described in [Settings & Files](/settings-and-files/).
+The playlist list prefers the shared grant while available. When local
+playback is signed in, its rootlist supplies the complete library. The
+sidebar can show its last saved playlist list while a refresh is pending.
 
 While local playback is signed in and no shared grant can answer now,
 because there is none, or it is still verifying sign-in or waiting out a
@@ -438,29 +410,6 @@ request fails, the page keeps the edits and offers a retry. Refreshing again
 retries confirmation without losing the local changes. This uses the
 existing playlist requests and adds no periodic polling.
 
-## New releases on Home
-
-Home's **New releases** shelf is read when Home refreshes, and again when
-local playback becomes ready. With local playback set up, Spotifast sends
-Spotify's own new-releases feed query (`queryWhatsNewFeed`) to Pathfinder
-with the session's Login5 bearer and client token, asking for the first 50
-albums, EPs and singles. Spotifast never sends the feed's mutation that marks
-items as seen, so the bell in Spotify's apps is left as it was. The query
-uses no Web API quota.
-
-When local playback is not set up, or the feed cannot be read, the Web API
-stands in: the followed artists, 50 to a page, and for each of the first 50
-of them its ten newest albums and singles, through the normal personal/shared
-app routing, merged and sorted by release date. That answer costs a request
-for each artist, so it is kept in memory for an hour. A rate limit, exhausted
-quota or expired sign-in stops the remaining artists for that refresh; the
-shelf keeps what it showed before.
-
-The **New releases** page lists the songs of the releases on the shelf. Over
-the playback session they come from two batched metadata reads, one for the
-releases' track lists and one for the songs; without it, from the Web API's
-album tracks, one request per release.
-
 ## Songs hidden in a playlist
 
 Spotify's own playlists, Discover Weekly and the other mixes made for you,
@@ -474,19 +423,6 @@ the row goes back and an error is shown. While a playlist has hidden songs,
 playing it plays the songs on screen without them, as a filtered playlist
 does, so Shuffle and Repeat follow the shown songs. Hiding needs local
 playback; without it the menu entry is not offered.
-
-## Podcasts on Home
-
-Since 0.10.0, Home's **Your podcasts** shelf reads the first page of
-saved shows, the same request the library's Podcasts shelf makes, if it has
-not been read yet. It then asks for the five newest episodes of each of the
-eight most recently saved shows, all at once within the Web API session's
-concurrency limit, through the normal personal/shared app routing. Spotify includes each episode's resume point in
-those answers. Play uses that position so an in-progress episode continues
-rather than starting over. Shows known to be audiobooks are not asked for. These requests
-run when Home refreshes: on opening Home, at most once every ten minutes, and
-on a manual refresh. A rate limit, exhausted quota or expired sign-in stops the
-remaining shows for that refresh; the shelf keeps what it showed before.
 
 ## Album queueing
 
@@ -909,11 +845,3 @@ then restore the source to 100%. Reset echoes and state snapshots never
 replace the output fader. Windows capture only observes the direct output,
 so this volume policy is not applied there; the visualizer copy is divided by
 Soloist's own volume gain instead.
-
-Home's **Recommended for you** shelf uses the Web API recommendations endpoint.
-When that endpoint returns HTTP 403 or 404 and no recommendations have loaded,
-the shelf is omitted instead of displaying an error with a Retry button.
-Previously loaded recommendations remain visible. This is not a permanent
-capability decision: refreshing Home tries the request again. Network, sign-in,
-rate-limit and server errors retain their normal error handling. No alternate
-recommendation source is substituted.

@@ -49,6 +49,10 @@
             [
               (rust-bin.fromRustupToolchainFile ./rust-toolchain.toml)
               rust-analyzer
+              just
+              gettext
+              python3
+              ruby_4_0
               pkg-config
               # libprojectM (MilkDrop) is built from source by CMake, and its
               # bindings by bindgen, which needs libclang.

@@ -20,7 +20,7 @@ Your Spotify playlists stay on your account.
 **Playback needs Spotify Premium.** Free accounts can browse and search, but
 cannot play music through Spotifast on this computer or another device.
 
-![Spotifast Home with the playlist library, recommendations, queue, and player visible](/screenshot.png)
+![Spotifast with the playlist library, queue, and player visible](/screenshot.png)
 
 ## What it does
 

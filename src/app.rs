@@ -14,7 +14,7 @@ use crate::api::models::{
 };
 use crate::backend::{
     ApiRequest, ApiResponse, AuthStatus, Backend, Command, Event, LocalPlayback, LyricsRequest,
-    PLAYLIST_PAGE_SIZE, PlaylistCacheRows, RecentsFor, RemoteAction, Waker,
+    PLAYLIST_PAGE_SIZE, PlaylistCacheRows, RemoteAction, Waker,
 };
 use crate::i18n::{Locale, gettext, ngettext};
 use crate::model::QueueTab;
@@ -40,7 +40,8 @@ const REMOTE_POLL_MIN: Duration = Duration::from_secs(15);
 /// optimistic holds run out.
 const REMOTE_COMMAND_WINDOW: Duration = Duration::from_secs(10);
 /// With nobody able to see the window and nothing playing anywhere.
-const REMOTE_POLL_UNSEEN: Duration = Duration::from_secs(30);
+const REMOTE_POLL_UNSEEN: Duration = Duration::from_secs(120);
+const REMOTE_POLL_VISIBLE_IDLE: Duration = Duration::from_secs(45);
 const REMOTE_FRESH: Duration = Duration::from_secs(60);
 /// How often the open Friend activity panel asks for news.
 const FRIENDS_POLL: Duration = Duration::from_secs(15);
@@ -585,6 +586,8 @@ pub struct App {
     pub remote: Option<RemoteSnapshot>,
     remote_polled_at: Instant,
     remote_poll_pending: bool,
+    manual_remote_poll: Option<u64>,
+    remote_poll_soon_at: Option<Instant>,
     /// When a poll last went out early for the end of a song on another
     /// device.
     remote_end_polled_at: Option<Instant>,
@@ -1029,11 +1032,6 @@ pub struct App {
     pub pixels_per_point: f32,
 }
 
-/// How many plays the Home shelf asks for: it shows sixteen cards.
-const HOME_RECENTS: u32 = 50;
-/// How many saved podcasts Home reads new episodes from, most recently
-/// saved first. Each costs one request per Home refresh.
-const HOME_PODCAST_SHOWS: usize = 8;
 /// How many plays the Recents tab asks for at a time. Spotify's own
 /// endpoint limit is fifty. A shorter page marks the end.
 const RECENTS_PAGE: u32 = 50;
@@ -1409,6 +1407,8 @@ impl App {
             remote: None,
             remote_polled_at: Instant::now() - REMOTE_POLL_UNSEEN,
             remote_poll_pending: false,
+            manual_remote_poll: None,
+            remote_poll_soon_at: None,
             remote_end_polled_at: None,
             remote_command_at: None,
             remote_poll_seq: 0,
@@ -2865,7 +2865,7 @@ impl App {
             .min()
     }
 
-    /// Finds a playlist already loaded in the library, search, or a Home shelf.
+    /// Finds a playlist already loaded in the library or search.
     pub fn known_playlist(&self, id: &str) -> Option<&Playlist> {
         self.library
             .playlists
@@ -2878,18 +2878,6 @@ impl App {
                     .and_then(|results| results.playlists.as_ref())
                     .and_then(|playlists| playlists.items.iter().find(|playlist| playlist.id == id))
             })
-            .or_else(|| {
-                self.home
-                    .made_for_you
-                    .get()
-                    .and_then(|playlists| playlists.iter().find(|playlist| playlist.id == id))
-            })
-            .or_else(|| {
-                self.home
-                    .top_mixes
-                    .get()
-                    .and_then(|playlists| playlists.iter().find(|playlist| playlist.id == id))
-            })
     }
 
     pub fn known_album(&self, id: &str) -> Option<&Album> {
@@ -2899,12 +2887,6 @@ impl App {
             .iter()
             .find(|saved| saved.album.id == id)
             .map(|saved| &saved.album)
-            .or_else(|| {
-                self.home
-                    .new_releases
-                    .get()
-                    .and_then(|albums| albums.iter().find(|album| album.id == id))
-            })
             .or_else(|| {
                 let results = self.search.results.get()?;
                 results
@@ -2950,20 +2932,16 @@ impl App {
                 })
             })
             .or_else(|| {
-                [
-                    &self.home.top_tracks,
-                    &self.home.top_songs,
-                    &self.home.recommendations,
-                ]
-                .into_iter()
-                .find_map(|tracks| {
-                    tracks.get().and_then(|tracks| {
-                        tracks
-                            .iter()
-                            .filter_map(|track| track.album.as_ref())
-                            .find(|album| album.id == id)
+                [&self.home.top_tracks, &self.home.top_songs]
+                    .into_iter()
+                    .find_map(|tracks| {
+                        tracks.get().and_then(|tracks| {
+                            tracks
+                                .iter()
+                                .filter_map(|track| track.album.as_ref())
+                                .find(|album| album.id == id)
+                        })
                     })
-                })
             })
     }
 
@@ -2979,12 +2957,6 @@ impl App {
                     .get()
                     .and_then(|results| results.artists.as_ref())
                     .and_then(|artists| artists.items.iter().find(|artist| artist.id == id))
-            })
-            .or_else(|| {
-                self.home
-                    .top_artists
-                    .get()
-                    .and_then(|artists| artists.iter().find(|artist| artist.id == id))
             })
             .or_else(|| {
                 self.artist_pages.values().find_map(|page| {
@@ -3707,6 +3679,10 @@ impl App {
                 self.local_device_id = None;
                 self.local_playback = LocalPlayback::Unavailable;
                 self.remote = None;
+                self.remote_poll_pending = false;
+                self.remote_poll_seq += 1;
+                self.manual_remote_poll = None;
+                self.remote_poll_soon_at = None;
                 self.rootlist.clear();
                 self.rootlist_cache = None;
                 self.device_history = Default::default();
@@ -3726,20 +3702,12 @@ impl App {
         self.auth = status;
     }
 
-    /// Retries the Home shelf when local playback becomes ready after Home.
     fn handle_playback(&mut self, status: LocalPlayback) {
         match &status {
             LocalPlayback::Ready { device_id } => {
                 self.local_device_id = Some(device_id.clone());
                 let became_ready = !self.local_ready;
                 self.local_ready = true;
-                if became_ready
-                    && self.home.requested
-                    && (!self.home.made_for_you_personalized
-                        || !self.home.made_for_you_session_requested)
-                {
-                    self.load_made_for_you(false);
-                }
                 if became_ready {
                     self.reread_playlists_over_session();
                     let artists: Vec<_> = self
@@ -3753,11 +3721,6 @@ impl App {
                         .collect();
                     for id in artists {
                         self.request_artist_top_tracks(&id);
-                    }
-                    // The session reads Spotify's own feed of new releases,
-                    // which the Web API stand-in only approximates.
-                    if self.home.requested {
-                        self.load_new_releases();
                     }
                     self.load_hidden_songs();
                     if self.settings.soloist_enabled {
@@ -3844,27 +3807,12 @@ impl App {
         }
         let page = self.page().clone();
         match page {
-            Page::Home => {
-                // A failed answer may have left cached shelves showing.
-                let incomplete = self.home.recently_played.get().is_none()
-                    || self.home.top_artists.get().is_none()
-                    || self.home.top_tracks.get().is_none()
-                    || self.home.refresh_failed;
-                if incomplete {
-                    self.load_home(true);
-                }
-            }
             Page::TopSongs => {
                 if self.home.top_songs.get().is_none() {
                     self.load_top_songs(true);
                 }
             }
-            Page::NewReleases => {
-                if self.home.new_release_tracks.get().is_none() {
-                    self.load_new_release_page(true);
-                }
-            }
-            Page::Search => {}
+            Page::Home | Page::Search => {}
             Page::LikedSongs => {
                 if !self.liked_songs.cache_checked {
                     self.ensure_liked_songs();
@@ -4031,9 +3979,6 @@ impl App {
                 self.home.top_songs_generations[1] + 1,
                 self.home.top_songs_generations[2] + 1,
             ],
-            made_for_you_generation: self.home.made_for_you_generation,
-            new_releases_generation: self.home.new_releases_generation,
-            new_release_tracks_generation: self.home.new_release_tracks_generation,
             ..HomeData::default()
         };
         self.playlist_pages.clear();
@@ -4096,7 +4041,7 @@ impl App {
                 || match page {
                     Page::Playlist(id) => self.playlist_pages.contains_key(id),
                     Page::Album(id) => self.album_pages.contains_key(id),
-                    Page::LikedSongs | Page::TopSongs | Page::NewReleases => true,
+                    Page::LikedSongs | Page::TopSongs => true,
                     _ => false,
                 }
         });
@@ -4235,7 +4180,7 @@ impl App {
         // Another device may have taken over while the last poll still
         // names this one.
         if self.local.is_active() && !state.is_active() {
-            self.poll_remote_soon();
+            self.remote_poll_soon_at = Some(Instant::now());
         }
         self.local = state;
         if self.local.playback == Playback::Playing
@@ -4934,6 +4879,7 @@ impl App {
         if self.is_connected() && !self.offline {
             self.poll_remote_if_due();
             if let Some(due) = self.remote_recheck_at
+                && !self.remote_poll_pending
                 && Instant::now() >= due
             {
                 self.remote_recheck_at = None;
@@ -6621,7 +6567,7 @@ impl App {
         });
     }
 
-    /// Shows the verified account's last playlist list and Home shelves
+    /// Shows the verified account's last playlist list and top-track previews
     /// while they are read again. What Spotify already answered with wins.
     fn receive_account_caches(
         &mut self,
@@ -6658,13 +6604,8 @@ impl App {
     /// When each kind of background work under way began: refreshing the
     /// library, then checking for updates.
     fn background_work_since(&self) -> [Option<Instant>; 2] {
-        let home = self.home.loaded_at.filter(|_| self.home.awaiting > 0);
         [
-            self.library
-                .playlists_loading_since
-                .into_iter()
-                .chain(home)
-                .min(),
+            self.library.playlists_loading_since,
             self.last_update_check.filter(|_| self.update_checking),
         ]
     }
@@ -6690,19 +6631,9 @@ impl App {
         }
     }
 
-    /// Fills the Home shelves Spotify has not answered for yet.
+    /// Fills top-track previews Spotify has not answered for yet.
     fn restore_home(&mut self, cached: HomeSnapshot) {
         let home = &mut self.home;
-        if let Some(recent) = cached.recently_played
-            && home.recently_played.get().is_none()
-        {
-            home.recently_played = Loadable::Loaded(recent);
-        }
-        if let Some(artists) = cached.top_artists
-            && home.top_artists.get().is_none()
-        {
-            home.top_artists = Loadable::Loaded(artists);
-        }
         if let Some(tracks) = cached.top_tracks
             && home.top_tracks_by_period[0].get().is_none()
         {
@@ -6735,38 +6666,6 @@ impl App {
                 home.top_tracks = Loadable::Loaded(tracks);
             }
         }
-        if home.made_for_you.get().is_none() {
-            let personalized = cached.made_for_you.is_some() && cached.made_for_you_personalized;
-            let playlists = cached.made_for_you.or_else(|| {
-                (!cached.discover.is_empty()).then(|| {
-                    ["Discover Weekly", "Release Radar", "Daily Mix", "daylist"]
-                        .iter()
-                        .filter_map(|term| cached.discover.get(*term))
-                        .flatten()
-                        .cloned()
-                        .collect()
-                })
-            });
-            if let Some(mut playlists) = playlists {
-                playlists
-                    .retain(|playlist| playlist.uri != crate::made_for_you::UNSUPPORTED_DJ_URI);
-                home.made_for_you = Loadable::Loaded(playlists);
-                home.made_for_you_personalized = personalized;
-            }
-        }
-        if let Some(mixes) = cached.top_mixes
-            && home.top_mixes.get().is_none()
-        {
-            home.top_mixes = Loadable::Loaded(mixes);
-        }
-        if let Some(albums) = cached.new_releases
-            && home.new_releases.get().is_none()
-        {
-            home.new_releases = Loadable::Loaded(albums);
-        }
-        if !home.podcasts_answered && home.podcasts.is_empty() {
-            home.podcasts = cached.podcasts;
-        }
         if matches!(self.page(), Page::TopSongs) {
             let idx = self.home.top_period.index();
             self.home.top_songs = self.home.top_songs_by_period[idx].clone();
@@ -6783,25 +6682,13 @@ impl App {
         }
     }
 
-    /// Counts one answer of the Home refresh, and saves the shelves when
-    /// it brought anything new. Saving each one, rather than the whole
-    /// refresh, keeps what arrived even when the shared app never answers.
-    fn home_answered(&mut self, changed: bool) {
-        self.home.awaiting = self.home.awaiting.saturating_sub(1);
-        if changed {
-            self.store_home_cache();
-        }
-    }
-
-    /// Saves the visible shelves and their provenance for the verified account.
+    /// Saves the top-track previews for the verified account.
     fn store_home_cache(&mut self) {
         let Some(account) = self.user_id().map(str::to_owned) else {
             return;
         };
         let home = &self.home;
         let snapshot = HomeSnapshot {
-            recently_played: home.recently_played.get().cloned(),
-            top_artists: home.top_artists.get().cloned(),
             top_tracks: home.top_tracks_by_period[0].get().cloned().or_else(|| {
                 (home.top_period == TopPeriod::ShortTerm)
                     .then(|| home.top_tracks.get().cloned())
@@ -6818,12 +6705,6 @@ impl App {
                     .flatten()
             }),
             top_period: home.top_period,
-            made_for_you: home.made_for_you.get().cloned(),
-            made_for_you_personalized: home.made_for_you_personalized,
-            top_mixes: home.top_mixes.get().cloned(),
-            new_releases: home.new_releases.get().cloned(),
-            discover: Default::default(),
-            podcasts: home.podcasts.clone(),
         };
         self.backend
             .send(Command::StoreHomeCache(crate::account_cache::Cache::new(
@@ -6836,24 +6717,12 @@ impl App {
             return;
         }
         match page {
-            Page::Home => {
-                if self.network_reachable {
-                    // A refresh that failed behind cached shelves is read
-                    // again on opening Home, without waiting ten minutes.
-                    self.load_home(self.home.refresh_failed);
-                }
-            }
             Page::TopSongs => {
                 if self.network_reachable {
                     self.load_top_songs(false);
                 }
             }
-            Page::NewReleases => {
-                if self.network_reachable {
-                    self.load_new_release_page(false);
-                }
-            }
-            Page::Search => {}
+            Page::Home | Page::Search => {}
             Page::LikedSongs => self.ensure_liked_songs(),
             Page::Albums => {
                 if self.network_reachable && !self.library.albums.loaded_once {
@@ -7025,118 +6894,6 @@ impl App {
         }
     }
 
-    /// Starts a new Home refresh while preserving cards already on screen.
-    fn load_home(&mut self, force: bool) {
-        if self.home.requested
-            && !force
-            && self
-                .home
-                .loaded_at
-                .is_some_and(|at| at.elapsed() < Duration::from_secs(600))
-        {
-            return;
-        }
-        self.home.requested = true;
-        self.home.loaded_at = Some(Instant::now());
-        // Stay ahead of generations already issued for any period.
-        let issued = self
-            .home
-            .top_tracks_generations
-            .iter()
-            .copied()
-            .max()
-            .unwrap_or(0);
-        self.home.generation = self.home.generation.max(issued) + 1;
-        // Recently played, top artists and top tracks. The shelf adds its
-        // own pending answer; podcasts follow saved shows without a wait.
-        self.home.awaiting = 3;
-        self.home.made_for_you_loading = false;
-        self.home.refresh_failed = false;
-        let generation = self.home.generation;
-        if self.home.recently_played.get().is_none() {
-            self.home.recently_played = Loadable::Loading;
-        }
-        if self.home.top_artists.get().is_none() {
-            self.home.top_artists = Loadable::Loading;
-        }
-        if self.home.top_tracks.get().is_none() {
-            self.home.top_tracks = Loadable::Loading;
-        }
-        self.backend.api(ApiRequest::RecentlyPlayed {
-            who: RecentsFor::Home,
-            generation,
-            before: None,
-            limit: HOME_RECENTS,
-        });
-        self.backend.api(ApiRequest::TopArtists { generation });
-        let period = self.home.top_period;
-        let idx = period.index();
-        self.home.top_tracks_generations[idx] = generation;
-        if self.home.top_tracks_by_period[idx].get().is_none() {
-            self.home.top_tracks_by_period[idx] = Loadable::Loading;
-        }
-        self.backend.api(ApiRequest::TopTracks {
-            period,
-            offset: 0,
-            full: false,
-            generation,
-        });
-        self.load_made_for_you(force);
-        self.load_new_releases();
-        // The podcast shelf reads from the saved shows. The first page of
-        // them is the one the Podcasts shelf of the library asks for.
-        if self.library.shows.loaded_once {
-            self.request_home_episodes();
-        } else if !self.library.shows.loading && self.library.shows.error.is_none() {
-            self.load_more(Page::Podcasts);
-        }
-    }
-
-    /// Asks for the New releases shelf again, keeping the cards it shows.
-    fn load_new_releases(&mut self) {
-        self.home.new_releases_generation += 1;
-        if !self.home.new_releases_loading {
-            self.home.awaiting += 1;
-        }
-        self.home.new_releases_loading = true;
-        if self.home.new_releases.get().is_none() {
-            self.home.new_releases = Loadable::Loading;
-        }
-        self.backend.api(ApiRequest::NewReleases {
-            generation: self.home.new_releases_generation,
-        });
-    }
-
-    /// The New releases page: the shelf's releases first, then their songs.
-    /// `force` reads the songs again even when they belong to the releases
-    /// on the shelf.
-    fn load_new_release_page(&mut self, force: bool) {
-        let Some(albums) = self.home.new_releases.get().cloned() else {
-            if !self.home.new_releases_loading {
-                self.load_new_releases();
-            }
-            return;
-        };
-        let uris: Vec<String> = albums.iter().map(|album| album.uri.clone()).collect();
-        let current = self.home.new_release_tracks_for == uris
-            && !matches!(
-                self.home.new_release_tracks,
-                Loadable::NotLoaded | Loadable::Failed(_)
-            );
-        if current && !force {
-            return;
-        }
-        self.home.new_release_tracks_generation += 1;
-        self.home.new_release_tracks_for = uris;
-        if self.home.new_release_tracks.get().is_none() {
-            self.home.new_release_tracks = Loadable::Loading;
-        }
-        self.backend.api(ApiRequest::NewReleaseTracks {
-            albums,
-            generation: self.home.new_release_tracks_generation,
-        });
-    }
-
     /// Reads the songs hidden in Spotify's playlists, once per playback
     /// session.
     fn load_hidden_songs(&mut self) {
@@ -7190,52 +6947,6 @@ impl App {
             playlist_uri,
             track_uri,
             hidden,
-        });
-    }
-
-    /// Supersedes an older shelf request without clearing its visible cards.
-    fn load_made_for_you(&mut self, force: bool) {
-        self.home.made_for_you_generation += 1;
-        if !self.home.made_for_you_loading {
-            self.home.awaiting += 1;
-        }
-        self.home.made_for_you_loading = true;
-        self.home.made_for_you_session_requested = self.local_ready;
-        if self.home.made_for_you.get().is_none() {
-            self.home.made_for_you = Loadable::Loading;
-        }
-        self.backend.api(ApiRequest::MadeForYou {
-            generation: self.home.made_for_you_generation,
-            force,
-        });
-    }
-
-    /// Asks for the newest episodes of the most recently saved podcasts,
-    /// once per Home refresh. Known audiobooks are skipped: librespot cannot
-    /// play them.
-    fn request_home_episodes(&mut self) {
-        if self.home.podcasts_generation == self.home.generation {
-            return;
-        }
-        self.home.podcasts_generation = self.home.generation;
-        let shows: Vec<Show> = self
-            .library
-            .shows
-            .items
-            .iter()
-            .map(|saved| &saved.show)
-            .filter(|show| !show.id.is_empty() && !self.audiobook_shows.contains(&show.uri))
-            .take(HOME_PODCAST_SHOWS)
-            .cloned()
-            .collect();
-        if shows.is_empty() {
-            self.home.podcasts.clear();
-            self.home.podcasts_answered = true;
-            return;
-        }
-        self.backend.api(ApiRequest::HomeEpisodes {
-            shows,
-            generation: self.home.generation,
         });
     }
 
@@ -7366,7 +7077,6 @@ impl App {
         // named `before`.
         let before = self.recents.after.clone();
         self.backend.api(ApiRequest::RecentlyPlayed {
-            who: RecentsFor::Panel,
             generation,
             before,
             limit: RECENTS_PAGE,
@@ -7673,12 +7383,7 @@ impl App {
 
     fn reload(&mut self, page: Page) {
         match &page {
-            Page::Home => self.load_home(true),
             Page::TopSongs => self.load_top_songs(true),
-            Page::NewReleases => {
-                self.load_new_releases();
-                self.load_new_release_page(true);
-            }
             Page::LikedSongs => {
                 self.refresh_liked_songs();
                 return;
@@ -7768,19 +7473,39 @@ impl App {
         self.ensure_loaded(page);
     }
 
-    fn poll_remote(&mut self, _immediate: bool) {
+    fn poll_remote(&mut self, immediate: bool) {
+        self.request_playback_poll(if immediate {
+            crate::backend::PlaybackPoll::Prompt
+        } else {
+            crate::backend::PlaybackPoll::Scheduled
+        });
+    }
+
+    fn request_playback_poll(&mut self, trigger: crate::backend::PlaybackPoll) {
         if !self.is_connected() {
             return;
         }
         // This read covers every push received before it starts. A push
         // arriving while it is pending remains for a follow-up.
         self.remote_pushed_at = None;
+        self.remote_poll_soon_at = None;
         self.remote_poll_pending = true;
         self.remote_polled_at = Instant::now();
         self.remote_poll_seq += 1;
         self.backend.api(ApiRequest::PlaybackState {
             seq: self.remote_poll_seq,
+            trigger,
         });
+    }
+
+    fn refresh_playback(&mut self) {
+        if !self.is_connected() || !self.network_reachable || self.offline {
+            return;
+        }
+        if !self.remote_poll_pending {
+            self.request_playback_poll(crate::backend::PlaybackPoll::Manual);
+        }
+        self.manual_remote_poll = Some(self.remote_poll_seq);
     }
 
     fn refresh_devices(&mut self) {
@@ -8655,26 +8380,6 @@ impl App {
         }
     }
 
-    /// An endpoint denial is not an empty recommendation response. Keep any
-    /// recommendations already shown; without a usable result, omit the shelf.
-    /// Do not remember a permanent capability verdict: Home refresh tries again.
-    pub(crate) fn receive_recommendations(
-        &mut self,
-        result: Result<Vec<Track>, crate::api::ApiError>,
-    ) {
-        if result
-            .as_ref()
-            .is_err_and(|error| matches!(error.status(), Some(403 | 404)))
-            && self.home.recommendations.get().is_none_or(Vec::is_empty)
-        {
-            self.home.recommendations = Loadable::Loaded(Vec::new());
-        } else if self.home.recommendations.get().is_some_and(Vec::is_empty) {
-            self.home.recommendations = Loadable::from_result(result);
-        } else {
-            self.home.recommendations.refresh(result);
-        }
-    }
-
     /// Applies an API response to the current page and ignores stale Home data.
     fn handle_api(&mut self, mut response: ApiResponse) {
         match &mut response {
@@ -8838,6 +8543,7 @@ impl App {
                     return;
                 }
                 self.remote_poll_pending = false;
+                let manual = self.manual_remote_poll.take() == Some(seq);
                 match result {
                     Ok(mut state) => {
                         if let Some(pushed) = &self.pushed_remote_volume
@@ -8931,6 +8637,11 @@ impl App {
                             self.on_now_playing_changed();
                         }
                     }
+                    Err(error) if manual => self.toast_error(
+                        // Translators: {error} explains why playback could not be read.
+                        gettext(self.locale, "Couldn't refresh playback: {error}")
+                            .replace("{error}", &error.to_string()),
+                    ),
                     Err(error) => log::debug!("playback state unavailable: {error}"),
                 }
             }
@@ -8978,39 +8689,20 @@ impl App {
                 }
             }
             ApiResponse::RecentlyPlayed {
-                who,
                 generation,
                 limit,
                 result,
-            } => match who {
-                RecentsFor::Home => {
-                    if generation != self.home.generation {
-                        return;
-                    }
-                    if let Ok(page) = &result {
-                        self.note_recent_contexts(&page.items);
-                    }
-                    let items = result
-                        .as_ref()
-                        .map(|page| page.items.clone())
-                        .map_err(|error| error.to_string());
-                    let changed = items.is_ok();
-                    self.home.refresh_failed |= !changed;
-                    self.home.recently_played.refresh(items);
-                    self.home_answered(changed);
+            } => {
+                if generation != self.recents_generation {
+                    return;
                 }
-                RecentsFor::Panel => {
-                    if generation != self.recents_generation {
-                        return;
-                    }
-                    self.recents.loading = false;
-                    self.recents.loaded_once = true;
-                    match result {
-                        Ok(page) => self.absorb_recents(page, limit),
-                        Err(error) => self.recents.error = Some(error.to_string()),
-                    }
+                self.recents.loading = false;
+                self.recents.loaded_once = true;
+                match result {
+                    Ok(page) => self.absorb_recents(page, limit),
+                    Err(error) => self.recents.error = Some(error.to_string()),
                 }
-            },
+            }
             ApiResponse::TopTracks {
                 period,
                 offset,
@@ -9082,30 +8774,6 @@ impl App {
                     match result {
                         Ok(page) => {
                             let tracks = page.items;
-                            let seeds: Vec<String> = tracks
-                                .iter()
-                                .filter_map(|track| track.id.clone())
-                                .take(5)
-                                .collect();
-                            if seeds.is_empty() {
-                                // Nothing to seed recommendations with: an empty
-                                // shelf is hidden, where one never asked for would
-                                // show its loading rows for good.
-                                if generation == self.home.generation
-                                    && self.home.recommendations.get().is_none()
-                                {
-                                    self.home.recommendations = Loadable::Loaded(Vec::new());
-                                }
-                            } else if generation == self.home.generation {
-                                if self.home.recommendations.get().is_none() {
-                                    self.home.recommendations = Loadable::Loading;
-                                }
-                                self.backend.api(ApiRequest::Recommendations {
-                                    seed_tracks: seeds,
-                                    seed_artists: Vec::new(),
-                                    generation,
-                                });
-                            }
                             let uris: Vec<String> =
                                 tracks.iter().map(|track| track.uri.clone()).collect();
                             self.request_contains(uris);
@@ -9113,11 +8781,7 @@ impl App {
                             if self.home.top_period == period {
                                 self.home.top_tracks = Loadable::Loaded(tracks);
                             }
-                            if generation == self.home.generation {
-                                self.home_answered(true);
-                            } else {
-                                self.store_home_cache();
-                            }
+                            self.store_home_cache();
                         }
                         Err(error) => {
                             self.home.top_tracks_by_period[idx]
@@ -9128,78 +8792,9 @@ impl App {
                             {
                                 self.home.top_tracks = Loadable::Failed(error.to_string());
                             }
-                            if generation == self.home.generation {
-                                self.home.refresh_failed = true;
-                                self.home_answered(false);
-                            }
                         }
                     }
                 }
-            }
-            ApiResponse::TopArtists { generation, result } => {
-                if generation != self.home.generation {
-                    return;
-                }
-                let changed = result.is_ok();
-                self.home.refresh_failed |= !changed;
-                self.home.top_artists.refresh(result);
-                self.home_answered(changed);
-            }
-            ApiResponse::Recommendations { generation, result } => {
-                if generation != self.home.generation {
-                    return;
-                }
-                if let Ok(tracks) = &result {
-                    let uris: Vec<String> = tracks.iter().map(|track| track.uri.clone()).collect();
-                    self.request_contains(uris);
-                }
-                self.receive_recommendations(result);
-            }
-            ApiResponse::MadeForYou {
-                generation,
-                personalized,
-                result,
-                top_mixes,
-            } => {
-                if generation != self.home.made_for_you_generation {
-                    return;
-                }
-                let changed = result.is_ok();
-                self.home.refresh_failed |= !changed;
-                if changed {
-                    self.home.made_for_you_personalized = personalized;
-                }
-                self.home.made_for_you.refresh(result);
-                self.home.top_mixes.refresh(top_mixes);
-                if self.home.made_for_you_loading {
-                    self.home.made_for_you_loading = false;
-                    self.home_answered(changed);
-                }
-            }
-            ApiResponse::NewReleases { generation, result } => {
-                if generation != self.home.new_releases_generation {
-                    return;
-                }
-                let changed = result.is_ok();
-                self.home.refresh_failed |= !changed;
-                self.home.new_releases.refresh(result);
-                if self.home.new_releases_loading {
-                    self.home.new_releases_loading = false;
-                    self.home_answered(changed);
-                }
-                if *self.page() == Page::NewReleases {
-                    self.load_new_release_page(false);
-                }
-            }
-            ApiResponse::NewReleaseTracks { generation, result } => {
-                if generation != self.home.new_release_tracks_generation {
-                    return;
-                }
-                if let Ok(tracks) = &result {
-                    let uris: Vec<String> = tracks.iter().map(|track| track.uri.clone()).collect();
-                    self.request_contains(uris);
-                }
-                self.home.new_release_tracks.refresh(result);
             }
             ApiResponse::HiddenSongs { generation, result } => {
                 if generation != self.hidden_songs_generation {
@@ -9307,7 +8902,9 @@ impl App {
                     let refreshing = library.playlists_incoming.take().is_some();
                     if matches!(
                         error,
-                        crate::api::ApiError::RateLimited | crate::api::ApiError::Network(_)
+                        crate::api::ApiError::RateLimited
+                            | crate::api::ApiError::RetryAfter { quota: false, .. }
+                            | crate::api::ApiError::Network(_)
                     ) || error.status().is_some_and(|status| status >= 500)
                     {
                         library.playlists_retry_at = Some(Instant::now() + PLAYLISTS_RETRY);
@@ -9895,25 +9492,11 @@ impl App {
                         self.backend.send(Command::AudiobookShows(unknown));
                     }
                     self.library.shows.absorb(offset, page);
-                    if offset == 0 && self.home.requested {
-                        self.request_home_episodes();
-                    }
                 }
                 Err(error) => self
                     .library
                     .shows
                     .fail(friendly_api_error(self.locale, &error)),
-            },
-            ApiResponse::HomeEpisodes { generation, .. } if generation != self.home.generation => {}
-            ApiResponse::HomeEpisodes { result, .. } => match result {
-                Ok(podcasts) => {
-                    self.home.podcasts = podcasts;
-                    self.home.podcasts_answered = true;
-                    self.store_home_cache();
-                }
-                // The shelf is an extra: without an answer it keeps what it
-                // showed, or stays hidden.
-                Err(error) => log::debug!("podcast episodes for Home unavailable: {error}"),
             },
             ApiResponse::SavedEpisodes { offset, .. }
                 if self.library.episodes.next_offset != Some(offset) => {}
@@ -10566,11 +10149,10 @@ impl App {
         Some(pushed.max(self.remote_polled_at + REMOTE_PUSH_SPACING))
     }
 
-    /// Makes the next poll due within 700 ms, whatever the interval: it
-    /// counts back from the longest one, so a window hidden meanwhile does
-    /// not put a follow-up poll off.
+    /// A device change needs a prompt check even while idle in the tray.
     fn poll_remote_soon(&mut self) {
-        self.remote_polled_at = Instant::now() - REMOTE_POLL_UNSEEN + Duration::from_millis(700);
+        let due = Instant::now() + Duration::from_millis(700);
+        self.remote_poll_soon_at = Some(self.remote_poll_soon_at.map_or(due, |old| old.min(due)));
     }
 
     // ---- navigation ------------------------------------------------------------
@@ -13985,6 +13567,7 @@ impl App {
                     self.backend.send(Command::ActivateReceiver(receiver));
                 }
             }
+            Action::RefreshPlayback => self.refresh_playback(),
             Action::RefreshDevices => {
                 self.devices_fetched_at = None;
                 self.refresh_devices();
@@ -14119,6 +13702,9 @@ impl App {
             }
             Action::ApplyProxy => self.request_proxy(false),
             Action::ProxyEdited => self.proxy_form_edited = true,
+            Action::RetryWebVerification(source) => {
+                self.backend.send(Command::RetryWebVerification(source))
+            }
             Action::CancelSignIn => {
                 self.backend.send(Command::CancelSignIn);
                 self.sign_in_url = None;
@@ -15456,6 +15042,9 @@ impl App {
         let budget = crate::power::budget(conditions, shown, focused);
         if budget != self.budget {
             log::debug!("budget: {budget:?}");
+            if self.budget == crate::power::Budget::Background {
+                self.poll_remote_soon();
+            }
             self.budget = budget;
             self.power
                 .set_background(budget == crate::power::Budget::Background);
@@ -15546,7 +15135,14 @@ impl App {
                     SOLOIST_DEVICE_RETRY.saturating_sub(at.elapsed())
                 })
             });
-        [playing, pending, polling, timers, pushed, soloist]
+        let web_poll = (self.is_connected() && !self.offline && !self.remote_poll_pending)
+            .then(|| {
+                self.remote_poll_interval()
+                    .0
+                    .saturating_sub(self.remote_polled_at.elapsed())
+            })
+            .map(|due| due.max(PASS_SLACK));
+        [playing, pending, polling, timers, pushed, soloist, web_poll]
             .into_iter()
             .flatten()
             .min()
@@ -15587,8 +15183,9 @@ impl App {
                     .map_or(now, |at| at + crate::updates::CHECK_INTERVAL),
             );
         }
-        if self.is_connected() && !self.offline {
+        if self.is_connected() && !self.offline && !self.remote_poll_pending {
             deadlines.extend(self.remote_recheck_at);
+            deadlines.extend(self.remote_poll_soon_at);
         }
         // A timer still due after the pass that should have run it could
         // not start (no route to Spotify yet, say): try again shortly
@@ -15821,47 +15418,46 @@ impl App {
         self.frame_now = None;
     }
 
-    /// How soon the window asks for another frame while signed in.
-    ///
-    /// API polling already uses 20s during local playback. This only changes
-    /// the UI deadline. While a track is playing, the 250ms progress refresh
-    /// still wins, so the saving is idle-local frames: 4s -> 20s, 80% fewer
-    /// wakeups when paused on this device.
-    ///
-    /// With nobody able to see the window and nothing playing anywhere, the
-    /// poll only keeps a hidden device list fresh, so it runs every 30s.
-    ///
-    /// Playback polls start from this interval too, but outside a command
-    /// window they go out no more often than `REMOTE_POLL_MIN`.
+    /// Window updates have their own cadence. Playback progress repaints
+    /// more often and the Web API poll has a separate deadline.
     fn connected_repaint_interval(&self) -> Duration {
         let unseen = self.budget == crate::power::Budget::Background
             && !self.now_playing().is_some_and(|now| now.playing);
         match self.target() {
             Target::Local if self.local.is_active() => REMOTE_POLL_IDLE,
-            _ if unseen => REMOTE_POLL_UNSEEN,
+            _ if unseen => Duration::from_secs(30),
             _ => REMOTE_POLL_ACTIVE,
         }
     }
 
-    /// The regular gap between playback polls: never shorter than
-    /// `REMOTE_POLL_MIN`, except within `REMOTE_COMMAND_WINDOW` of a command
-    /// or a switch to another device.
+    /// Idle polling is independent of frame timing. Keep a known paused
+    /// remote session fresh enough to remain the target of playback commands.
     fn regular_poll_interval(&self) -> Duration {
-        let floor = if self
+        if self
             .remote_command_at
             .is_some_and(|at| at.elapsed() < REMOTE_COMMAND_WINDOW)
         {
-            Duration::ZERO
-        } else {
+            return self.connected_repaint_interval().min(REMOTE_POLL_ACTIVE);
+        }
+        let remote = self.remote_elsewhere();
+        if remote.is_some_and(|remote| remote.state.is_playing) {
             REMOTE_POLL_MIN
-        };
-        self.connected_repaint_interval().max(floor)
+        } else if self.budget == crate::power::Budget::Background && remote.is_none() {
+            REMOTE_POLL_UNSEEN
+        } else {
+            REMOTE_POLL_VISIBLE_IDLE
+        }
     }
 
     /// How long after the last playback poll the next one is due, and
     /// whether that is early for the end of a song on another device.
     fn remote_poll_interval(&self) -> (Duration, bool) {
-        let interval = self.regular_poll_interval();
+        let interval = self
+            .remote_poll_soon_at
+            .map_or(self.regular_poll_interval(), |at| {
+                at.saturating_duration_since(self.remote_polled_at)
+                    .min(self.regular_poll_interval())
+            });
         match self.remote_song_end() {
             Some(end) if end < interval => (end, true),
             _ => (interval, false),
@@ -15877,7 +15473,7 @@ impl App {
         if song_end && elapsed < self.regular_poll_interval() {
             self.remote_end_polled_at = Some(Instant::now());
         }
-        self.poll_remote(false);
+        self.poll_remote(self.remote_poll_soon_at.is_some());
     }
 
     /// A second after the song playing on another device should be over,
@@ -16324,9 +15920,7 @@ enum DeviceReadFailure {
 impl DeviceReadFailure {
     fn from_error(error: &crate::api::ApiError) -> Self {
         match error {
-            crate::api::ApiError::RateLimited | crate::api::ApiError::QuotaExhausted => {
-                Self::RateLimited
-            }
+            error if error.is_limited() => Self::RateLimited,
             crate::api::ApiError::Status { status, .. } => Self::Status(*status),
             crate::api::ApiError::Network(_) => Self::Network,
             _ => Self::Other,
@@ -19321,14 +18915,6 @@ mod tests {
         assert_eq!(listed_playlists(&app), playlist_ids(&["a", "b"]));
     }
 
-    fn played(uri: &str) -> crate::api::models::PlayHistory {
-        crate::api::models::PlayHistory {
-            track: song(uri),
-            played_at: None,
-            context: None,
-        }
-    }
-
     fn song(uri: &str) -> Track {
         Track {
             id: Some(uri.into()),
@@ -19339,292 +18925,45 @@ mod tests {
 
     fn cached_home() -> HomeSnapshot {
         HomeSnapshot {
-            new_releases: None,
-            made_for_you: None,
-            made_for_you_personalized: false,
-            top_mixes: cached_playlists(&["cached-mix"]),
-            recently_played: Some(vec![played("spotify:track:cached-recent")]),
-            top_artists: Some(vec![Artist {
-                id: "cached-artist".into(),
-                ..Artist::default()
-            }]),
             top_tracks: Some(vec![song("spotify:track:cached-top")]),
-            discover: [(
-                "Discover Weekly".to_string(),
-                cached_playlists(&["weekly"]).unwrap(),
-            )]
-            .into(),
-            podcasts: vec![(
-                Show {
-                    id: "show".into(),
-                    ..Show::default()
-                },
-                Vec::new(),
-            )],
             ..Default::default()
         }
     }
 
     #[test]
-    fn recommendations_endpoint_denial_omits_only_an_unavailable_shelf() {
-        for status in [403, 404] {
-            let mut app = listener_app();
-            let generation = app.home.generation;
-            app.home.recommendations = Loadable::Loading;
-            app.handle_api(ApiResponse::Recommendations {
-                generation: generation.wrapping_add(1),
-                result: Err(crate::api::ApiError::Status {
-                    status,
-                    message: "denied".into(),
-                }),
-            });
-            assert!(
-                app.home.recommendations.is_loading(),
-                "ignore stale responses"
-            );
-            app.handle_api(ApiResponse::Recommendations {
-                generation,
-                result: Err(crate::api::ApiError::Status {
-                    status,
-                    message: "denied".into(),
-                }),
-            });
-            assert_eq!(app.home.recommendations.get(), Some(&Vec::new()));
-            let tracks = vec![song("spotify:track:recommended")];
-            app.handle_api(ApiResponse::Recommendations {
-                generation,
-                result: Ok(tracks.clone()),
-            });
-            assert_eq!(
-                app.home.recommendations.get(),
-                Some(&tracks),
-                "later success restores the shelf"
-            );
-            app.handle_api(ApiResponse::Recommendations {
-                generation,
-                result: Err(crate::api::ApiError::Status {
-                    status,
-                    message: "denied".into(),
-                }),
-            });
-            assert_eq!(
-                app.home.recommendations.get(),
-                Some(&tracks),
-                "keep useful results"
-            );
-        }
-    }
-
-    #[test]
-    fn recommendations_transient_and_authentication_errors_stay_visible() {
-        for error in [
-            crate::api::ApiError::Network("offline".into()),
-            crate::api::ApiError::RateLimited,
-            crate::api::ApiError::NotSignedIn,
-            crate::api::ApiError::Decode("invalid response".into()),
-            crate::api::ApiError::Status {
-                status: 401,
-                message: "expired".into(),
+    fn a_saved_new_releases_page_opens_a_local_home() {
+        let mut seed = test_app("retired-new-releases");
+        let dirs = seed.dirs.clone();
+        seed.backend.shutdown();
+        std::fs::create_dir_all(&dirs.state).unwrap();
+        std::fs::write(dirs.session_file(), r#"{"last_page":"new-releases"}"#).unwrap();
+        let mut app = App::new(
+            &Waker::default(),
+            dirs.clone(),
+            Settings::default(),
+            AppOptions {
+                media_controls: false,
+                restore_sign_in: false,
+                tray: false,
+                autostart: false,
             },
-            crate::api::ApiError::Status {
-                status: 500,
-                message: "server error".into(),
-            },
-        ] {
-            for initial in [Loadable::Loading, Loadable::Loaded(Vec::new())] {
-                let mut app = listener_app();
-                app.home.recommendations = initial;
-                app.handle_api(ApiResponse::Recommendations {
-                    generation: app.home.generation,
-                    result: Err(error.clone()),
-                });
-                assert!(matches!(app.home.recommendations, Loadable::Failed(_)));
-            }
-        }
-    }
-
-    /// Recommendations are seeded with the listener's top songs. An account
-    /// Spotify has no top songs for yet has nothing to seed them with, so
-    /// the shelf is left empty, and hidden, instead of loading forever.
-    #[test]
-    fn recommendations_without_top_songs_leave_an_empty_shelf() {
-        let mut app = listener_app();
-        app.load_home(false);
-        let generation = app.home.generation;
-        app.handle_api(ApiResponse::TopTracks {
-            period: TopPeriod::ShortTerm,
-            offset: 0,
-            full: false,
-            generation,
-            result: Ok(crate::api::models::Page::default()),
-        });
-        assert_eq!(app.home.recommendations.get(), Some(&Vec::new()));
-
-        app.handle_api(ApiResponse::TopTracks {
-            period: TopPeriod::ShortTerm,
-            offset: 0,
-            full: false,
-            generation,
-            result: Ok(crate::api::models::Page {
-                items: vec![song("spotify:track:top")],
-                ..Default::default()
-            }),
-        });
-        assert_eq!(
-            app.home.recommendations.get(),
-            Some(&Vec::new()),
-            "the empty shelf stays until the recommendations arrive"
         );
-        app.handle_api(ApiResponse::Recommendations {
-            generation,
-            result: Ok(vec![song("spotify:track:recommended")]),
+        assert_eq!(*app.page(), Page::Home);
+        app.handle_auth(AuthStatus::Connected {
+            username: "alice".into(),
         });
-        assert_eq!(
-            app.home.recommendations.get(),
-            Some(&vec![song("spotify:track:recommended")])
-        );
-    }
-
-    /// The last Home shows the moment the account is verified. Each shelf
-    /// Spotify answers for replaces its cached one and is saved; one it
-    /// turns away keeps it.
-    #[test]
-    fn the_cached_home_shows_until_spotify_answers_for_each_shelf() {
-        let mut app = listener_app();
-        app.load_home(false);
-        let generation = app.home.generation;
-        app.receive_account_caches("alice", 7, None, Some(cached_home()));
-        assert_eq!(
-            app.home.recently_played.get(),
-            Some(&vec![played("spotify:track:cached-recent")])
-        );
-        assert!(app.home.made_for_you.get().is_some());
-        assert_eq!(app.home.top_mixes.get().map(Vec::len), Some(1));
-        assert_eq!(app.home.podcasts.len(), 1);
-
-        app.handle_api(ApiResponse::RecentlyPlayed {
-            who: RecentsFor::Home,
-            generation,
-            limit: HOME_RECENTS,
-            result: Ok(crate::api::models::CursorPage {
-                items: vec![played("spotify:track:fresh")],
-                ..Default::default()
-            }),
+        app.open(Page::Search);
+        app.open(Page::Home);
+        app.on_network_restored();
+        app.handle_playback(LocalPlayback::Ready {
+            device_id: "local".into(),
         });
-        app.handle_api(ApiResponse::TopArtists {
-            generation,
-            result: Err(crate::api::ApiError::RateLimited),
-        });
-        app.handle_api(ApiResponse::TopTracks {
-            period: TopPeriod::ShortTerm,
-            offset: 0,
-            full: false,
-            generation,
-            result: Ok(crate::api::models::Page {
-                items: vec![song("spotify:track:fresh-top")],
-                ..Default::default()
-            }),
-        });
-        app.handle_api(ApiResponse::MadeForYou {
-            generation: app.home.made_for_you_generation,
-            personalized: false,
-            result: Err(crate::api::ApiError::RateLimited),
-            top_mixes: Err(crate::api::ApiError::RateLimited),
-        });
-        assert_eq!(
-            app.home.recently_played.get(),
-            Some(&vec![played("spotify:track:fresh")])
-        );
-        assert_eq!(app.home.top_artists.get().map(Vec::len), Some(1));
-        assert!(
-            app.home.made_for_you.get().is_some(),
-            "a turned away search keeps what it showed"
-        );
-        assert_eq!(app.home.top_mixes.get().map(Vec::len), Some(1));
-        app.handle_api(ApiResponse::NewReleases {
-            generation: app.home.new_releases_generation,
-            result: Err(crate::api::ApiError::RateLimited),
-        });
-
-        // The failed shelf refresh keeps its cached cards. Successful
-        // recently played and top tracks answers are saved independently.
-        let stored = app.backend.take_home_cache_stores();
-        assert_eq!(stored.len(), 2);
-        assert_eq!(app.home.awaiting, 0);
-        let saved = stored.last().unwrap();
-        assert_eq!(saved.account_id, "alice");
-        assert_eq!(
-            saved.data.recently_played,
-            Some(vec![played("spotify:track:fresh")])
-        );
-        assert_eq!(saved.data.top_artists, cached_home().top_artists);
-        assert_eq!(
-            saved.data.top_tracks,
-            Some(vec![song("spotify:track:fresh-top")])
-        );
-        assert_eq!(saved.data.made_for_you.as_ref().map(Vec::len), Some(1));
-        assert_eq!(saved.data.top_mixes, cached_home().top_mixes);
-        assert_eq!(saved.data.podcasts.len(), 1);
-    }
-
-    /// A shelf Spotify has not answered for is saved as unanswered, not as
-    /// empty, so the next start shows it loading, and later its error,
-    /// rather than an empty shelf. Older files with every shelf read back.
-    #[test]
-    fn an_unanswered_home_shelf_is_not_saved_as_empty() {
-        let mut app = listener_app();
-        app.load_home(false);
-        app.handle_api(ApiResponse::RecentlyPlayed {
-            who: RecentsFor::Home,
-            generation: app.home.generation,
-            limit: HOME_RECENTS,
-            result: Ok(crate::api::models::CursorPage {
-                items: vec![played("spotify:track:fresh")],
-                ..Default::default()
-            }),
-        });
-        let saved = app.backend.take_home_cache_stores().pop().unwrap().data;
-        assert!(saved.recently_played.is_some());
-        assert_eq!(saved.top_artists, None);
-        assert_eq!(saved.top_tracks, None);
-
-        let mut next = listener_app();
-        next.load_home(false);
-        next.receive_account_caches("alice", 7, None, Some(saved));
-        assert!(next.home.recently_played.get().is_some());
-        assert!(next.home.top_artists.is_loading());
-        assert!(next.home.top_tracks.is_loading());
-
-        let older: HomeSnapshot = serde_json::from_str(
-            r#"{"recently_played":[],"top_artists":[],"top_tracks":[],"discover":{},"podcasts":[]}"#,
-        )
-        .unwrap();
-        assert_eq!(older.top_artists, Some(Vec::new()));
-    }
-
-    /// Shelves Spotify already answered for are newer than the cache.
-    #[test]
-    fn a_late_home_cache_does_not_replace_live_shelves() {
-        let mut app = listener_app();
-        app.load_home(false);
-        app.handle_api(ApiResponse::RecentlyPlayed {
-            who: RecentsFor::Home,
-            generation: app.home.generation,
-            limit: HOME_RECENTS,
-            result: Ok(crate::api::models::CursorPage {
-                items: vec![played("spotify:track:fresh")],
-                ..Default::default()
-            }),
-        });
-        app.receive_account_caches("alice", 7, None, Some(cached_home()));
-        assert_eq!(
-            app.home.recently_played.get(),
-            Some(&vec![played("spotify:track:fresh")])
-        );
-        assert_eq!(
-            app.home.top_tracks.get(),
-            Some(&vec![song("spotify:track:cached-top")])
-        );
+        assert!(app.backend.take_top_tracks_requests().is_empty());
+        assert!(app.backend.take_home_cache_stores().is_empty());
+        assert!(!app.library.shows.loading);
+        assert!(!app.recents.loading);
+        app.backend.shutdown();
+        std::fs::remove_dir_all(dirs.state.parent().unwrap()).unwrap();
     }
 
     #[test]
@@ -19819,6 +19158,7 @@ mod tests {
         let older_json = r#"{
             "recently_played": [],
             "top_artists": [],
+            "new_releases": [{"id":"retired-release"}],
             "top_tracks": [{"id": "old-track", "uri": "spotify:track:old-track"}],
             "discover": {},
             "podcasts": []
@@ -19852,7 +19192,6 @@ mod tests {
             top_tracks: Some(vec![song("spotify:track:short")]),
             top_tracks_medium: Some(vec![song("spotify:track:med")]),
             top_tracks_long: Some(vec![song("spotify:track:long")]),
-            ..Default::default()
         };
         let serialized = serde_json::to_string(&full_snapshot).unwrap();
         let deserialized: HomeSnapshot = serde_json::from_str(&serialized).unwrap();
@@ -19888,94 +19227,6 @@ mod tests {
         });
         assert_eq!(app.home.top_tracks.get(), None);
         assert_eq!(app.home.top_tracks_by_period[1].get(), None);
-    }
-
-    #[test]
-    fn failed_refresh_preserves_previously_cached_period_tracks() {
-        let mut app = listener_app();
-        app.load_home(false);
-        let generation = app.home.generation;
-
-        app.home.top_tracks_by_period[0] = Loadable::Loaded(vec![song("spotify:track:existing")]);
-        app.home.top_tracks = Loadable::Loaded(vec![song("spotify:track:existing")]);
-
-        // API returns RateLimited error for top tracks.
-        app.handle_api(ApiResponse::TopTracks {
-            period: TopPeriod::ShortTerm,
-            offset: 0,
-            full: false,
-            generation,
-            result: Err(crate::api::ApiError::RateLimited),
-        });
-
-        // The cached songs remain visible in both the active shelf and the period cache.
-        assert_eq!(
-            app.home.top_tracks.get(),
-            Some(&vec![song("spotify:track:existing")])
-        );
-        assert_eq!(
-            app.home.top_tracks_by_period[0].get(),
-            Some(&vec![song("spotify:track:existing")])
-        );
-        assert!(app.home.refresh_failed);
-    }
-
-    #[test]
-    fn home_refresh_generation_stays_strictly_ahead_of_period_switch_generations() {
-        let mut app = listener_app();
-        app.load_home(false);
-        let base_gen = app.home.generation;
-
-        // Switch period to MediumTerm, which advances its per-period generation.
-        app.set_top_period(TopPeriod::MediumTerm);
-        let gen_med = app.home.top_tracks_generations[TopPeriod::MediumTerm.index()];
-        assert!(gen_med > base_gen);
-
-        // Next full Home refresh stays ahead of all per-period generations.
-        app.load_home(true);
-        let home_gen = app.home.generation;
-        assert!(
-            home_gen > gen_med,
-            "home generation must exceed all previously issued per-period generations"
-        );
-        assert_eq!(
-            app.home.top_tracks_generations[TopPeriod::MediumTerm.index()],
-            home_gen
-        );
-
-        // A stale in-flight response from the earlier period switch has generation = gen_med.
-        // Since home_gen > gen_med, the stale response is rejected by the generation check.
-        app.handle_api(ApiResponse::TopTracks {
-            period: TopPeriod::MediumTerm,
-            offset: 0,
-            full: false,
-            generation: gen_med,
-            result: Ok(crate::api::models::Page {
-                items: vec![song("spotify:track:stale-med")],
-                ..Default::default()
-            }),
-        });
-        assert_ne!(
-            app.home.top_tracks_by_period[TopPeriod::MediumTerm.index()].get(),
-            Some(&vec![song("spotify:track:stale-med")]),
-            "stale generation from earlier period switch must be dropped"
-        );
-
-        // The current Home refresh response arrives and is accepted.
-        app.handle_api(ApiResponse::TopTracks {
-            period: TopPeriod::MediumTerm,
-            offset: 0,
-            full: false,
-            generation: home_gen,
-            result: Ok(crate::api::models::Page {
-                items: vec![song("spotify:track:fresh-home")],
-                ..Default::default()
-            }),
-        });
-        assert_eq!(
-            app.home.top_tracks.get(),
-            Some(&vec![song("spotify:track:fresh-home")])
-        );
     }
 
     #[test]
@@ -20045,52 +19296,6 @@ mod tests {
                 .iter()
                 .any(|(p, offset, full, _)| *p == TopPeriod::LongTerm && *offset == 0 && *full),
             "restored period must issue full-list request when TopSongs page is active"
-        );
-    }
-
-    #[test]
-    fn switching_periods_away_and_back_during_home_refresh_reuses_inflight_request() {
-        let mut app = connected_listener();
-        app.load_home(false);
-        let generation = app.home.generation;
-        let initial_awaiting = app.home.awaiting;
-        assert_eq!(app.home.top_period, TopPeriod::ShortTerm);
-        assert!(app.home.top_tracks_by_period[0].is_loading());
-        app.backend.take_top_tracks_requests();
-
-        // Switch to MediumTerm, then switch back to ShortTerm while Home refresh is pending.
-        app.set_top_period(TopPeriod::MediumTerm);
-        app.set_top_period(TopPeriod::ShortTerm);
-
-        // Switching back to ShortTerm must reuse the in-flight request rather than issuing a duplicate.
-        let requests = app.backend.take_top_tracks_requests();
-        let short_requests = requests
-            .iter()
-            .filter(|(p, _, full, _)| *p == TopPeriod::ShortTerm && !*full)
-            .count();
-        assert_eq!(short_requests, 0, "no duplicate request for ShortTerm");
-
-        // The original Home response for ShortTerm arrives.
-        app.handle_api(ApiResponse::TopTracks {
-            period: TopPeriod::ShortTerm,
-            offset: 0,
-            full: false,
-            generation,
-            result: Ok(crate::api::models::Page {
-                items: vec![song("spotify:track:short-top-1")],
-                ..Default::default()
-            }),
-        });
-
-        // home.awaiting must be decremented and Recommendations requested.
-        assert_eq!(app.home.awaiting, initial_awaiting - 1);
-        assert!(
-            app.home.recommendations.is_loading(),
-            "recommendations must be requested upon home top tracks response"
-        );
-        assert_eq!(
-            app.home.top_tracks.get(),
-            Some(&vec![song("spotify:track:short-top-1")])
         );
     }
 
@@ -20168,27 +19373,6 @@ mod tests {
         );
     }
 
-    /// Opening Home after a refresh failed behind cached shelves reads it
-    /// again at once, rather than after ten minutes.
-    #[test]
-    fn opening_home_after_a_failed_refresh_reads_it_again() {
-        let mut app = connected_listener();
-        app.load_home(false);
-        let generation = app.home.generation;
-        app.handle_api(ApiResponse::TopArtists {
-            generation,
-            result: Err(crate::api::ApiError::RateLimited),
-        });
-        app.ensure_loaded(Page::Home);
-        assert_ne!(app.home.generation, generation);
-        let again = app.home.generation;
-        app.ensure_loaded(Page::Home);
-        assert_eq!(
-            app.home.generation, again,
-            "a fresh refresh is not repeated"
-        );
-    }
-
     /// Starting offline, the cached list shows and is read again once the
     /// network is back.
     #[test]
@@ -20235,43 +19419,6 @@ mod tests {
         assert!(stored_playlists(&app).is_empty());
     }
 
-    /// A Home refresh that failed behind cached shelves is read again when
-    /// the network comes back, though every shelf shows rows.
-    #[test]
-    fn a_failed_home_refresh_behind_cached_shelves_is_read_again() {
-        let mut app = connected_listener();
-        app.load_home(false);
-        let generation = app.home.generation;
-        app.receive_account_caches("alice", 7, None, Some(cached_home()));
-        app.handle_api(ApiResponse::TopArtists {
-            generation,
-            result: Err(crate::api::ApiError::Network("offline".into())),
-        });
-        assert!(
-            app.home.top_artists.get().is_some(),
-            "the cached shelf stays"
-        );
-
-        app.handle_backend_events(vec![Event::NetworkStatus(false)]);
-        app.handle_backend_events(vec![Event::NetworkStatus(true)]);
-        assert_ne!(app.home.generation, generation);
-        assert!(!app.home.refresh_failed);
-    }
-
-    /// Podcasts Spotify answered for, even with none, are not replaced by a
-    /// cache that arrives late.
-    #[test]
-    fn a_late_cache_does_not_bring_back_answered_podcasts() {
-        let mut app = connected_listener();
-        app.load_home(false);
-        app.handle_api(ApiResponse::HomeEpisodes {
-            generation: app.home.generation,
-            result: Ok(Vec::new()),
-        });
-        app.receive_account_caches("alice", 7, None, Some(cached_home()));
-        assert!(app.home.podcasts.is_empty());
-    }
-
     /// A session connecting reads its account's cache once `Me` names the
     /// account, the same one again or another, and only then: a read asked
     /// for the account before it would only be thrown away.
@@ -20300,23 +19447,6 @@ mod tests {
             app.receive_account_caches(account, generation, cached_playlists(&["x"]), None);
             assert_eq!(listed_playlists(&app), playlist_ids(&["x"]), "{why}");
         }
-    }
-
-    /// Signing out forgets Home, but not which refresh came last: an answer
-    /// the old account asked for does not fill the next account's Home.
-    #[test]
-    fn a_home_answer_asked_for_before_sign_out_is_not_taken() {
-        let mut app = listener_app();
-        app.load_home(false);
-        let old = app.home.generation;
-        app.reset_data();
-        app.load_home(false);
-        assert_ne!(app.home.generation, old);
-        app.handle_api(ApiResponse::TopArtists {
-            generation: old,
-            result: Ok(vec![Artist::default()]),
-        });
-        assert!(app.home.top_artists.is_loading());
     }
 
     /// The top bar's spinner names the background work that has gone on
@@ -20353,9 +19483,6 @@ mod tests {
             "a whole list ends the library's work"
         );
 
-        app.load_home(false);
-        app.home.loaded_at = a_while_ago();
-        assert_eq!(app.background_activity(), Some(BackgroundActivity::Library));
         app.offline = true;
         assert_eq!(app.background_activity(), None);
     }
@@ -20368,8 +19495,12 @@ mod tests {
         app.handle_auth(AuthStatus::SignedOut);
         app.receive_account_caches("alice", 7, cached_playlists(&["a"]), Some(cached_home()));
         assert!(app.library.playlists.get().is_none());
-        assert!(app.home.recently_played.get().is_none());
-        assert!(app.home.made_for_you.get().is_none());
+        assert!(
+            app.home
+                .top_tracks_by_period
+                .iter()
+                .all(|tracks| tracks.get().is_none())
+        );
     }
 
     /// The streaming session does not always name a playlist's owner. The
@@ -27837,7 +26968,6 @@ mod tests {
         };
         let answer = |app: &mut App, page| {
             app.handle_api(ApiResponse::RecentlyPlayed {
-                who: RecentsFor::Panel,
                 generation: app.recents_generation,
                 limit: 2,
                 result: Ok(page),
@@ -28078,98 +27208,6 @@ mod tests {
             result: Ok(page(vec![episode("c")], 2)),
         });
         assert!(app.library.episodes.items.is_empty() && !app.library.episodes.loaded_once);
-        app.backend.shutdown();
-        let _ = std::fs::remove_dir_all(app.dirs.config.parent().unwrap());
-    }
-
-    /// Home's podcast shelf reads a bounded number of saved shows once per
-    /// Home refresh, skips known audiobooks, and keeps what it shows until
-    /// the current refresh answers.
-    #[test]
-    fn home_reads_a_few_saved_podcasts_once_per_refresh() {
-        use crate::api::models::{Episode, Page as ApiPage, SavedShow};
-        let mut app = test_app("home-podcasts");
-        let show = |index: usize| Show {
-            id: format!("s{index}"),
-            uri: format!("spotify:show:s{index}"),
-            ..Show::default()
-        };
-        app.load_home(false);
-        assert!(app.library.shows.loading, "Home asks for the saved shows");
-        assert!(app.backend.take_home_episode_requests().is_empty());
-
-        app.audiobook_shows.insert("spotify:show:s1".into());
-        app.handle_api(ApiResponse::SavedShows {
-            offset: 0,
-            result: Ok(ApiPage {
-                items: (0..12)
-                    .map(|index| SavedShow {
-                        show: show(index),
-                        ..SavedShow::default()
-                    })
-                    .collect(),
-                total: 12,
-                limit: 50,
-                offset: 0,
-                next: None,
-            }),
-        });
-        let generation = app.home.generation;
-        let expected: Vec<String> = [0, 2, 3, 4, 5, 6, 7, 8]
-            .iter()
-            .map(|index| format!("s{index}"))
-            .collect();
-        assert_eq!(
-            app.backend.take_home_episode_requests(),
-            vec![(expected, generation)]
-        );
-
-        // Visiting Home again soon, or another first page of the shows,
-        // asks for nothing more.
-        app.load_home(false);
-        app.library.shows.next_offset = Some(0);
-        app.handle_api(ApiResponse::SavedShows {
-            offset: 0,
-            result: Ok(ApiPage {
-                items: vec![SavedShow {
-                    show: show(0),
-                    ..SavedShow::default()
-                }],
-                total: 1,
-                limit: 50,
-                offset: 0,
-                next: None,
-            }),
-        });
-        assert!(app.backend.take_home_episode_requests().is_empty());
-
-        let episodes = |show_index: usize| {
-            vec![(
-                show(show_index),
-                vec![Episode {
-                    uri: format!("spotify:episode:e{show_index}"),
-                    ..Episode::default()
-                }],
-            )]
-        };
-        app.handle_api(ApiResponse::HomeEpisodes {
-            generation,
-            result: Ok(episodes(0)),
-        });
-        assert_eq!(app.home.podcasts, episodes(0));
-
-        app.load_home(true);
-        assert_eq!(app.backend.take_home_episode_requests().len(), 1);
-        app.handle_api(ApiResponse::HomeEpisodes {
-            generation,
-            result: Ok(episodes(2)),
-        });
-        assert_eq!(app.home.podcasts, episodes(0), "an older answer is ignored");
-        app.handle_api(ApiResponse::HomeEpisodes {
-            generation: app.home.generation,
-            result: Err(crate::api::ApiError::RateLimited),
-        });
-        assert_eq!(app.home.podcasts, episodes(0), "a failure keeps the shelf");
         app.backend.shutdown();
         let _ = std::fs::remove_dir_all(app.dirs.config.parent().unwrap());
     }
@@ -30721,14 +29759,12 @@ mod tests {
         );
     }
 
-    /// Nobody can see the window and nothing plays: the poll slows to 30s.
-    /// Music playing anywhere keeps it at its usual pace, for the media
-    /// controls.
+    /// Drawing can wake sooner than the next idle playback request.
     #[test]
     fn an_unseen_idle_window_polls_less_often() {
         let mut app = headless_app();
         app.budget = crate::power::Budget::Background;
-        assert_eq!(app.connected_repaint_interval(), REMOTE_POLL_UNSEEN);
+        assert_eq!(app.connected_repaint_interval(), Duration::from_secs(30));
         app.budget = crate::power::Budget::Saver;
         assert_eq!(app.connected_repaint_interval(), REMOTE_POLL_ACTIVE);
     }
@@ -30750,9 +29786,12 @@ mod tests {
     /// Playback polls, which spend the Web API quota, run at most every 15s
     /// even while the logic wakes more often.
     #[test]
-    fn playback_polls_run_at_most_every_fifteen_seconds() {
+    fn playback_polls_slow_down_when_no_remote_track_is_playing() {
         let mut app = headless_app();
-        assert_eq!(app.remote_poll_interval(), (REMOTE_POLL_MIN, false));
+        assert_eq!(
+            app.remote_poll_interval(),
+            (REMOTE_POLL_VISIBLE_IDLE, false)
+        );
         app.budget = crate::power::Budget::Background;
         assert_eq!(app.remote_poll_interval(), (REMOTE_POLL_UNSEEN, false));
         app.selected_device = Some("phone".into());
@@ -30773,7 +29812,42 @@ mod tests {
             ..Default::default()
         });
         app.local.playback = Playback::Paused;
-        assert_eq!(app.remote_poll_interval(), (REMOTE_POLL_IDLE, false));
+        assert_eq!(app.remote_poll_interval(), (REMOTE_POLL_UNSEEN, false));
+    }
+
+    #[test]
+    fn manual_playback_refresh_shares_the_pending_poll_and_reports_its_cooldown() {
+        let mut app = headless_app();
+        app.auth = AuthStatus::Connected {
+            username: "alice".into(),
+        };
+        app.network_reachable = true;
+        app.offline = false;
+        app.poll_remote(false);
+        let seq = app.remote_poll_seq;
+        app.refresh_playback();
+        app.refresh_playback();
+        assert_eq!(app.remote_poll_seq, seq);
+        assert_eq!(app.manual_remote_poll, Some(seq));
+
+        let retry_at = jiff::Timestamp::now().as_millisecond() + 60_000;
+        app.handle_api(ApiResponse::PlaybackState {
+            seq,
+            result: Err(crate::api::ApiError::RetryAfter {
+                quota: true,
+                retry_at,
+            }),
+        });
+        assert!(
+            app.toasts
+                .last()
+                .unwrap()
+                .message
+                .contains(&crate::api::limits::retry_time(retry_at))
+        );
+        app.refresh_playback();
+        assert_eq!(app.remote_poll_seq, seq + 1);
+        assert!(app.remote_poll_pending);
     }
 
     /// A command or switch another device accepted keeps the usual pace for a
@@ -30786,7 +29860,10 @@ mod tests {
             username: "alice".into(),
         };
         app.selected_device = Some("phone".into());
-        assert_eq!(app.remote_poll_interval(), (REMOTE_POLL_MIN, false));
+        assert_eq!(
+            app.remote_poll_interval(),
+            (REMOTE_POLL_VISIBLE_IDLE, false)
+        );
 
         app.handle_api(ApiResponse::Remote {
             action: RemoteAction::Pause,
@@ -30810,9 +29887,15 @@ mod tests {
         app.remote_poll_pending = false;
         app.remote_polled_at = Instant::now() - Duration::from_millis(4_100);
         app.remote_command_at = Some(Instant::now() - REMOTE_COMMAND_WINDOW);
-        assert_eq!(app.remote_poll_interval(), (REMOTE_POLL_MIN, false));
+        assert_eq!(
+            app.remote_poll_interval(),
+            (REMOTE_POLL_VISIBLE_IDLE, false)
+        );
         app.poll_remote_if_due();
-        assert!(!app.remote_poll_pending, "back to 15s once the window ends");
+        assert!(
+            !app.remote_poll_pending,
+            "back to the idle interval once the command window ends"
+        );
 
         app.handle_api(ApiResponse::Transferred {
             device_id: "phone".into(),
@@ -30879,7 +29962,10 @@ mod tests {
 
         app.remote_end_polled_at = None;
         app.remote.as_mut().unwrap().state.is_playing = false;
-        assert_eq!(app.remote_poll_interval(), (REMOTE_POLL_MIN, false));
+        assert_eq!(
+            app.remote_poll_interval(),
+            (REMOTE_POLL_VISIBLE_IDLE, false)
+        );
     }
 
     /// Another device taking over stops this computer while the last poll
@@ -37376,126 +36462,6 @@ mod tests {
         assert!(position.is_some_and(|position| position < 57));
     }
 
-    /// A failed refresh retains visible cards and stale responses cannot replace them.
-    #[test]
-    fn made_for_you_keeps_the_last_shelf_on_error_and_ignores_old_answers() {
-        let mut app = headless_app();
-        app.home.made_for_you_generation = 4;
-        let playlist = crate::api::models::Playlist {
-            id: "1234567890123456789012".into(),
-            name: "Your current mix".into(),
-            ..Default::default()
-        };
-        let mix = crate::api::models::Playlist {
-            id: "2234567890123456789012".into(),
-            name: "Synthpop Mix".into(),
-            ..Default::default()
-        };
-        app.handle_api(ApiResponse::MadeForYou {
-            personalized: true,
-            generation: 4,
-            result: Ok(vec![playlist.clone()]),
-            top_mixes: Ok(vec![mix.clone()]),
-        });
-        assert_eq!(
-            app.home.made_for_you.get().unwrap(),
-            &vec![playlist.clone()]
-        );
-        app.handle_api(ApiResponse::MadeForYou {
-            personalized: true,
-            generation: 4,
-            result: Err(crate::api::ApiError::RateLimited),
-            top_mixes: Err(crate::api::ApiError::RateLimited),
-        });
-        assert_eq!(app.home.made_for_you.get().unwrap(), &vec![playlist]);
-        assert_eq!(app.home.top_mixes.get().unwrap(), &vec![mix.clone()]);
-        app.handle_api(ApiResponse::MadeForYou {
-            personalized: true,
-            generation: 3,
-            result: Ok(vec![]),
-            top_mixes: Ok(vec![]),
-        });
-        assert_eq!(app.home.made_for_you.get().unwrap().len(), 1);
-        assert_eq!(app.home.top_mixes.get().unwrap(), &vec![mix]);
-    }
-
-    fn release(id: &str) -> Album {
-        Album {
-            id: id.into(),
-            uri: format!("spotify:album:{id}"),
-            name: id.into(),
-            ..Default::default()
-        }
-    }
-
-    /// #907: New releases joins the Home refresh, keeps its cards when a
-    /// refresh is turned away, and ignores an answer to an older request.
-    #[test]
-    fn new_releases_join_the_home_refresh_and_keep_their_cards() {
-        let mut app = headless_app();
-        app.load_home(false);
-        assert!(app.home.new_releases.is_loading());
-        assert!(app.home.new_releases_loading);
-        let first = app.home.new_releases_generation;
-        app.handle_api(ApiResponse::NewReleases {
-            generation: first,
-            result: Ok(vec![release("newest"), release("older")]),
-        });
-        assert_eq!(app.home.new_releases.get().map(Vec::len), Some(2));
-        assert!(!app.home.new_releases_loading);
-
-        app.load_home(true);
-        assert!(!app.home.new_releases.is_loading(), "the cards stay up");
-        app.handle_api(ApiResponse::NewReleases {
-            generation: first,
-            result: Ok(Vec::new()),
-        });
-        app.handle_api(ApiResponse::NewReleases {
-            generation: app.home.new_releases_generation,
-            result: Err(crate::api::ApiError::RateLimited),
-        });
-        assert_eq!(app.home.new_releases.get().map(Vec::len), Some(2));
-        assert!(app.home.refresh_failed);
-        assert_eq!(
-            app.known_album("newest").map(|album| album.name.as_str()),
-            Some("newest")
-        );
-    }
-
-    /// #907: the page reads the songs of the releases on the shelf, once,
-    /// and again when the shelf brings other releases.
-    #[test]
-    fn the_new_releases_page_reads_the_songs_of_the_shelf() {
-        let mut app = headless_app();
-        app.home.new_releases = Loadable::Loaded(vec![release("a"), release("b")]);
-        app.load_new_release_page(false);
-        assert!(app.home.new_release_tracks.is_loading());
-        assert_eq!(
-            app.home.new_release_tracks_for,
-            ["spotify:album:a", "spotify:album:b"]
-        );
-        let generation = app.home.new_release_tracks_generation;
-        app.load_new_release_page(false);
-        assert_eq!(app.home.new_release_tracks_generation, generation);
-        app.handle_api(ApiResponse::NewReleaseTracks {
-            generation,
-            result: Ok(vec![Track {
-                uri: "spotify:track:a1".into(),
-                ..Default::default()
-            }]),
-        });
-        assert_eq!(app.home.new_release_tracks.get().map(Vec::len), Some(1));
-
-        app.home.new_releases = Loadable::Loaded(vec![release("c")]);
-        app.load_new_release_page(false);
-        assert_eq!(app.home.new_release_tracks_generation, generation + 1);
-        assert_eq!(
-            app.home.new_release_tracks.get().map(Vec::len),
-            Some(1),
-            "the songs on screen stay until the new ones arrive"
-        );
-    }
-
     /// #779: hiding a song in one of Spotify's playlists greys it out at
     /// once, and a refusal brings it back.
     #[test]
@@ -37570,153 +36536,13 @@ mod tests {
             },
             ..Default::default()
         };
-        app.home.made_for_you = Loadable::Loaded(vec![spotify, mine]);
+        app.library.playlists = Loadable::Loaded(vec![spotify, mine]);
         app.local_ready = false;
         assert!(!app.can_hide_in("spotify:playlist:dw"));
         app.local_ready = true;
         assert!(app.can_hide_in("spotify:playlist:dw"));
         assert!(!app.can_hide_in("spotify:playlist:mine"));
         assert!(!app.can_hide_in("spotify:album:dw"));
-    }
-
-    /// Without a session read, Your top mixes has nothing to show and no
-    /// fallback, so the shelf stays hidden while Made for you falls back.
-    #[test]
-    fn top_mixes_stay_hidden_until_the_session_reads_them() {
-        let mut app = headless_app();
-        app.load_home(false);
-        assert_eq!(app.home.top_mixes, Loadable::NotLoaded);
-        app.handle_api(ApiResponse::MadeForYou {
-            generation: app.home.made_for_you_generation,
-            personalized: false,
-            result: Ok(vec![Playlist {
-                id: "fallback".into(),
-                ..Default::default()
-            }]),
-            top_mixes: Err(crate::api::ApiError::RateLimited),
-        });
-        assert!(app.home.made_for_you.get().is_some());
-        assert!(app.home.top_mixes.get().is_none());
-        assert!(!app.home.top_mixes.is_loading());
-    }
-
-    /// Playback readiness upgrades fallback cards without blanking or double-counting the shelf.
-    #[test]
-    fn playback_ready_replaces_fallback_cards_and_ignores_late_fallbacks() {
-        for fallback_finished in [false, true] {
-            let mut app = headless_app();
-            app.local_ready = false;
-            app.load_home(false);
-            let old = app.home.made_for_you_generation;
-            let fallback = vec![Playlist {
-                id: "fallback".into(),
-                ..Default::default()
-            }];
-            if fallback_finished {
-                app.handle_api(ApiResponse::MadeForYou {
-                    generation: old,
-                    personalized: false,
-                    result: Ok(fallback.clone()),
-                    top_mixes: Err(crate::api::ApiError::RateLimited),
-                });
-            } else {
-                app.restore_home(HomeSnapshot {
-                    made_for_you: Some(fallback.clone()),
-                    made_for_you_personalized: true,
-                    ..Default::default()
-                });
-            }
-            app.handle_playback(LocalPlayback::Ready {
-                device_id: "local".into(),
-            });
-            let current = app.home.made_for_you_generation;
-            assert!(current > old);
-            // Made for you and New releases each count once.
-            assert_eq!(app.home.awaiting, 5);
-            assert_eq!(app.home.made_for_you.get(), Some(&fallback));
-            app.handle_playback(LocalPlayback::Ready {
-                device_id: "local".into(),
-            });
-            assert_eq!(app.home.made_for_you_generation, current);
-            app.handle_api(ApiResponse::MadeForYou {
-                generation: current,
-                personalized: true,
-                result: Ok(vec![Playlist {
-                    id: "personalized".into(),
-                    ..Default::default()
-                }]),
-                top_mixes: Ok(Vec::new()),
-            });
-            app.handle_api(ApiResponse::MadeForYou {
-                generation: old,
-                personalized: false,
-                result: Ok(fallback),
-                top_mixes: Err(crate::api::ApiError::RateLimited),
-            });
-            assert_eq!(app.home.made_for_you.get().unwrap()[0].id, "personalized");
-            assert!(app.home.made_for_you_personalized);
-            // The three shelves and New releases are still on their way.
-            assert_eq!(app.home.awaiting, 4);
-        }
-    }
-
-    /// A queued shelf response from before an account reset cannot reuse its request serial.
-    #[test]
-    fn made_for_you_request_serial_survives_account_reset() {
-        let mut app = headless_app();
-        app.load_home(false);
-        let old = app.home.made_for_you_generation;
-        app.reset_data();
-        app.load_home(false);
-        assert!(app.home.made_for_you_generation > old);
-        app.handle_api(ApiResponse::MadeForYou {
-            generation: old,
-            personalized: true,
-            result: Ok(Vec::new()),
-            top_mixes: Ok(Vec::new()),
-        });
-        assert!(app.home.made_for_you.is_loading());
-        // Three shelves, Made for you and New releases.
-        assert_eq!(app.home.awaiting, 5);
-    }
-
-    /// Personalized cache order and origin survive a restart; late disk data cannot replace a live shelf.
-    #[test]
-    fn personalized_home_cache_preserves_order_and_live_answers() {
-        let mut app = listener_app();
-        app.load_home(false);
-        let cards = vec![
-            Playlist {
-                id: "second".into(),
-                ..Default::default()
-            },
-            Playlist {
-                id: "first".into(),
-                ..Default::default()
-            },
-        ];
-        let mixes = vec![Playlist {
-            id: "mix".into(),
-            ..Default::default()
-        }];
-        app.handle_api(ApiResponse::MadeForYou {
-            generation: app.home.made_for_you_generation,
-            personalized: true,
-            result: Ok(cards.clone()),
-            top_mixes: Ok(mixes.clone()),
-        });
-        let saved = app.backend.take_home_cache_stores().pop().unwrap().data;
-        assert!(saved.made_for_you_personalized);
-        assert_eq!(saved.made_for_you, Some(cards.clone()));
-        assert_eq!(saved.top_mixes, Some(mixes.clone()));
-        let mut next = listener_app();
-        next.restore_home(saved);
-        assert_eq!(next.home.made_for_you.get(), Some(&cards));
-        assert_eq!(next.home.top_mixes.get(), Some(&mixes));
-        assert!(next.home.made_for_you_personalized);
-        next.restore_home(cached_home());
-        assert_eq!(next.home.made_for_you.get(), Some(&cards));
-        assert_eq!(next.home.top_mixes.get(), Some(&mixes));
     }
 
     #[test]

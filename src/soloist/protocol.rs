@@ -125,7 +125,7 @@ impl Client {
             (state.port?, state.device.clone()?, state.active)
         };
         match request {
-            ApiRequest::PlaybackState { seq } if active => {
+            ApiRequest::PlaybackState { seq, .. } if active => {
                 let state = self
                     .rpc(port, json!({"command":"get_state"}), Some("playback_state"))
                     .await;
@@ -518,7 +518,10 @@ mod tests {
         client.active(true);
         assert!(
             client
-                .dispatch(&ApiRequest::PlaybackState { seq: 1 })
+                .dispatch(&ApiRequest::PlaybackState {
+                    seq: 1,
+                    trigger: crate::backend::PlaybackPoll::Scheduled
+                })
                 .await
                 .is_none()
         );
@@ -526,7 +529,10 @@ mod tests {
         client.active(false);
         assert!(
             client
-                .dispatch(&ApiRequest::PlaybackState { seq: 1 })
+                .dispatch(&ApiRequest::PlaybackState {
+                    seq: 1,
+                    trigger: crate::backend::PlaybackPoll::Scheduled
+                })
                 .await
                 .is_none()
         );

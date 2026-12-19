@@ -30,8 +30,11 @@ current release.
 - **Caches.** Downloaded audio, artwork, lyrics and library metadata live in
   the cache directory and can be deleted at any time.
 - **Log.** `spotifast.log` records errors and diagnostics. It stays on your
-  computer and never contains credentials; share it only if you choose to
-  attach it to a bug report.
+  computer. Web API diagnostics use endpoint templates and record timing,
+  counts and statuses. They omit credentials, IDs and search terms.
+- **Spotify request limits.** The state directory keeps active retry
+  deadlines with a digest of the developer Client ID. This lets a cooldown
+  continue across restarts.
 
 [Settings & Files](/settings-and-files/) lists every location and what is safe
 to delete. **Sign out** in Settings removes the stored credentials and the
@@ -44,17 +47,7 @@ Spotifast connects only to the services below.
 - **Spotify.** Sign-in, your library, search, playlists, playback and Spotify
   Connect all go to Spotify, under your account. Spotify's own
   [privacy policy](https://www.spotify.com/legal/privacy-policy/) applies to
-  that data. Home's **Made for you** and **Your top mixes** requests send an
-  already verified Web API access token to Spotify's Home service as well as
-  the playback session's Login5 bearer and client token. The resulting cards
-  are cached in memory for ten minutes and saved in the account-scoped Home
-  cache for the next start. Both caches are cleared on sign-out. If the Made
-  for you request fails, the Web API receives playlist-name searches
-  for approximate suggestions. Home's **New releases** request sends the
-  playback session's Login5 bearer and client token to Spotify's Pathfinder
-  service, which answers with the account's feed of new releases; when it
-  cannot, the Web API is asked for the followed artists and their latest
-  albums. The shelf is saved in the same Home cache.
+  that data.
 - **LRCLIB.** When the lyrics panel is open and neither Spotify nor, for a
   local file, the file itself has lyrics for the song, Spotifast sends its
   artist, title, album and length to [lrclib.net](https://lrclib.net).

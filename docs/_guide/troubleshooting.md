@@ -100,24 +100,19 @@ You may see this banner at the top of the page:
 
 > **Spotify is being slow on the shared sign-in.**
 
-Or you may find lines like these in the log:
+Spotify can impose a brief rate limit or exhaust the quota for an endpoint.
+Spotifast honors the retry time it receives, including across restarts. For
+a quota-blocked sign-in, wait until the displayed time and choose **Try
+again**. If Spotify omitted a retry time, the screen shows Spotifast's
+one-hour retry pause.
 
-```
-Spotify rate limit source=personal wait=8s
-Spotify cooldown source=personal duration_ms=8000
-```
-
-### What it means
-
-Spotify limits how many requests each Client ID can make, and tells one that
-asks too often to wait. Spotifast waits as told, then tries again. In the
-log, `source=personal` means your own Client ID is waiting; `source=shared`
-means the shared sign-in that versions before 0.14.2 used for everyone is.
-
-While it waits, searches and your library take longer to load, playback
-controls can feel slow, and signing in can take a while. The top bar shows a
-spinner; point at it to see what Spotifast is waiting for. Your playlists and
-Home keep what they showed last time until the update arrives.
+The normal `spotifast.log` records each Web API attempt and one minute's
+totals per endpoint. Search for `Spotify API limited` to find a 429 warning
+and its retry deadline. `source=personal` refers to your own Client ID.
+`source=shared` refers to the legacy shared sign-in. `kind=quota` marks quota
+exhaustion and `kind=rate` marks an ordinary rate limit. The recent counts in
+a warning show traffic observed by your running copy of Spotifast. See
+[Settings & Files](/settings-and-files/#command-line) for the log location.
 
 If a track change fails with "Device not found", the hint names Spotify only
 when the device list itself failed within the last 30 seconds with a rate

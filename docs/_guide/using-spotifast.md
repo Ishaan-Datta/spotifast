@@ -24,62 +24,17 @@ on **Middle-click autoscroll** under **Settings > Appearance**. It is off by
 default, because Linux desktops usually paste the primary selection on middle
 click. macOS retains its existing middle-click behavior.
 
-## Scrolling shelves
+## Home
 
-The tiles at the top of Home show what you played most recently, as
-Spotify's Home does: the playlists, albums, artists and podcasts you played
-from, Liked Songs, and songs you played on their own, newest first. A tile
-opens its page, and its play button starts it again; a song's tile plays the
-song and opens its album. Until Spotify's play history arrives, or when it
-holds fewer than eight, Liked Songs and the first playlists in your Library
-fill the rest.
+Choose **Search** on Home to focus the search field, or open a playlist from
+the library sidebar. The library also opens your saved podcasts and episodes.
 
-**Made for you** shows the personalized playlist cards Spotify returns for
-your account, in Spotify's order, when local playback and a current Web API
-Home grant for that playback account are available. If local playback is
-unavailable, the session read fails, or the grant check fails, the same shelf
-shows approximate matches found through a Web API playlist search, which can
-be rate-limited. If a refresh fails, cards already on screen remain available;
-**Retry** is shown when the first load fails. Spotify DJ is left out because
-Spotifast cannot play its special context.
-
-**Your top mixes** follows Made for you with the artist, genre and decade
-mixes Spotify builds from your listening, in Spotify's order. It comes from
-the same personalized read and has no fallback: the shelf appears once
-local playback has read it, and stays hidden for accounts Spotify gives no
-top mixes. If a refresh fails, the mixes already on screen remain.
-
-**New releases** shows the latest albums, EPs and singles from the artists
-you follow, newest first. A card opens its release. The shelf's title opens
-the **New releases** page, which lists every song of those releases, newest
-release first, with Play and Shuffle as on a playlist. The releases come
-from the feed behind the bell in Spotify's own apps when local playback is
-set up; reading it there does not mark anything as seen in Spotify. Without
-local playback, or when that feed cannot be read, the shelf asks the Web API
-for the newest albums and singles of up to 50 of the artists you follow
-instead. The shelf stays hidden when there are no releases.
+## Hiding songs in Spotify playlists
 
 In Discover Weekly and Spotify's other playlists, a song's menu offers
-**Hide in this playlist**, as Spotify's apps do. A hidden song stays in the
-list, greyed out, and is skipped when the playlist plays; **Show in this
-playlist** brings it back. Spotify keeps the choice, so it carries over to
-its other apps. This needs local playback.
-
-Point at a horizontal shelf, such as Made for you or Recently played on
-Home, and hold `Shift` while turning the mouse wheel. The shelf moves while
-the surrounding page stays put. Release `Shift` to scroll the page normally.
-
-## Podcasts on Home
-
-Since 0.10.0, Home has a **Your podcasts** shelf below Recently
-played. It lists episodes you have started and not finished, with the time
-left, followed by each podcast's newest episode if it came out in the last 30
-days and you have not started it, marked **New**. It covers the eight podcasts
-you saved most recently and the five newest episodes of each. Audiobooks are
-left out. The shelf is hidden when there is nothing to show. Click a card to
-open the podcast, or use its play button to play the episode. An episode you
-have started continues from where you left it. The same is true of Play on a
-podcast page, a saved episode, or a search result.
+**Hide in this playlist**. Hidden songs stay visible, greyed out, and are
+skipped during playback. **Show in this playlist** brings a song back.
+Spotify keeps the choice across its apps. This needs local playback.
 
 ## Dragging beyond the visible list
 

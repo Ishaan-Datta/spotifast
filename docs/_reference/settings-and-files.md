@@ -30,8 +30,9 @@ Spotifast follows each platform's conventions. On Linux:
 | Skin previews | `~/.cache/spotifast/skin-previews/` | Always, they are drawn again |
 | Account-scoped playlist page cache | `~/.cache/spotifast/playlists/<account-id>/` | Always |
 | Account-scoped playlist list | `~/.cache/spotifast/library/` | Always |
-| Account-scoped Home shelves | `~/.cache/spotifast/home/` | Always |
+| Account-scoped top-track previews | `~/.cache/spotifast/home/` | Always |
 | Last run's log | `~/.local/state/spotifast/spotifast.log`, at most 10 MiB, with the lines before them in `spotifast.1.log` | Always |
+| Spotify request deadlines | `~/.local/state/spotifast/spotify-request-limits.json` | After a Web API limit |
 | Crash log | `~/.local/state/spotifast/panic.log` | Always |
 
 Starting with your computer (Settings > Playback on this computer) is kept
@@ -75,7 +76,7 @@ until closed, and ongoing playback can populate the cache again.
 Clearing caches never signs you out. Sign-out from Settings covers the shared
 and personal Web API grants and the independent playback credential. It also
 removes the cached library of every account: playlist pages, the playlist
-list, Home shelves and Liked Songs metadata. The audio, artwork and lyrics
+list, top-track previews and Liked Songs metadata. The audio, artwork and lyrics
 caches stay, since they belong to no account.
 
 The following credential storage is available since 0.8.0.
@@ -243,12 +244,8 @@ Playlists created or deleted in the meantime stay that way. The list is
 saved again only when Spotify has confirmed every change in it. This cache
 contains metadata only and can be deleted at any time.
 
-Home's Recently played, Your top artists, Top tracks, Made for you, Your top
-mixes, New releases and Your podcasts shelves are stored the same way under `home/`. They are shown when
-the account is verified and replaced shelf by shelf as Spotify answers. A
-shelf Spotify turns away keeps what it showed, and Home is read again once
-the network is back. Each shelf is saved as soon as its new answer arrives;
-Made for you once all its searches have answered.
+Top-track previews for saved Top Songs navigation use the existing account
+cache under `home/`. Older snapshots remain readable.
 
 Since 0.8.0, memory caches retain the open page,
 the playing context, and a limited set of recently used playlist, album,
@@ -471,7 +468,8 @@ the page and brings its window forward; otherwise the app starts on it. The
 desktop's handler for `spotify:` links runs exactly this.
 
 Attach `spotifast.log` from the state directory to bug reports. It contains
-the last run's output, including extra lines from `spotifast -v`. It is kept
+the last run's output. Web API attempts and per-endpoint totals are included
+by default. Use `spotifast -v` for additional debug output. It is kept
 under 10 MiB: past that, it becomes `spotifast.1.log` and a new one starts,
 so attach `spotifast.1.log` too when there is one from the same run. A log
 over 100 MiB that an older version left is deleted when Spotifast starts.
@@ -485,14 +483,14 @@ settings.
 
 `--demo-page` opens a page, such as `home`, `playlist:pl1`, or `artist:art0`,
 and `--demo-show` adds surfaces on top of it: a comma separated list of
-`queue`, `playing-next`, `devices`, `home-loading`, `audio-outputs`, `shortcuts`, `premium`, `create`, `duplicate`, `light`, `system-light`, `system-dark`,
+`queue`, `playing-next`, `devices`, `audio-outputs`, `shortcuts`, `premium`, `create`, `duplicate`, `light`, `system-light`, `system-dark`,
 `focus`, `winamp`, `playlist`, `eq`, `eq-shade`, `compact`, `update`, `personal-app`, `slow-banner`, `audio-key-banner`,
 `collection-loading`, `shuffle-selected`, `shuffle-started`, `library-list`,
 `library-list-narrow`, `library-list-wide`, `library-grid`, `library-grid-narrow`,
 `library-grid-wide`, `eq-user-presets`, `start-in-tray`, `rtl`, `player-bar-spectrum`, `player-bar-waveform`,
 `lyrics-fullscreen-view`, `lyrics-fullscreen-instrumental`, `signed-out`, `connecting`,
 `waiting-for-browser`, `sign-in-returning`, `sign-in-malformed`, `sign-in-shared-retired`,
-`sign-in-unknown-client`, `sign-in-not-allowed`, `shared-grant`, and `own-app`. The Library variants show the list or cover grid with
+`sign-in-unknown-client`, `sign-in-not-allowed`, `sign-in-quota`, `shared-grant`, and `own-app`. The Library variants show the list or cover grid with
 a normal, narrow, or wide sidebar and collapsed artwork for matching captures.
 `shuffle-selected` and `shuffle-started` capture the selected-mode and
 playback-started outcomes of a collection Shuffle click. `update` shows a sample
@@ -529,7 +527,6 @@ demo mode never reads or changes the real login entry.
 titles, some mixed with English, numbers, and brackets.
 `collection-loading` keeps known collection metadata and placeholder artwork
 visible while replacing the page content, with unfinished controls disabled.
-`home-loading` shows Home while its shelves are still loading.
 `--demo-language <TAG>` shows the interface in one of the bundled languages,
 such as `es` or `ja`, in place of the saved setting and the system's language.
 
@@ -554,28 +551,6 @@ settings still apply. `--demo-data <DIRECTORY>` keeps demo caches and logs under
 that directory's `cache` and `state` folders, with settings read from `config`.
 Custom palettes and their cache are used only with an explicit `--demo-data`
 directory; the ordinary demo does not scan your real themes folder.
-
-## Home shelves
-
-Since 0.8.0, you can hide **Made for you** and **Recommended for you**
-from Home independently. Quit Spotifast before editing `settings.json`, then
-restart it. Add this field to hide both:
-
-```json
-"home": {
-  "made_for_you": { "visible": false },
-  "recommendations": { "visible": false }
-}
-```
-
-Set either `visible` value to `true` to show that shelf again. Omitted
-preferences keep both shelves visible. **Your top mixes** comes from the same
-personalized read as Made for you, so `made_for_you` hides it too. Other Home
-sections keep their normal order and contents. This changes what is displayed; hidden shelves still
-refresh in the background.
-
-**Recommended for you** is seeded with your top songs. Until Spotify has top
-songs for your account, which takes some listening, Home leaves the shelf out.
 
 ## Custom themes
 

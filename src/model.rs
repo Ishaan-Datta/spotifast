@@ -111,7 +111,6 @@ pub enum Page {
     Home,
     TopSongs,
     /// The songs of the latest releases from followed artists.
-    NewReleases,
     Search,
     LikedSongs,
     Albums,
@@ -134,7 +133,6 @@ impl Page {
         match self {
             Page::Home => "home".into(),
             Page::TopSongs => "top-songs".into(),
-            Page::NewReleases => "new-releases".into(),
             Page::Search => "search".into(),
             Page::LikedSongs => "liked".into(),
             Page::Albums => "albums".into(),
@@ -155,7 +153,6 @@ impl Page {
         Some(match text {
             "home" => Page::Home,
             "top-songs" => Page::TopSongs,
-            "new-releases" => Page::NewReleases,
             "search" => Page::Search,
             "liked" => Page::LikedSongs,
             "albums" => Page::Albums,
@@ -677,8 +674,6 @@ impl TopPeriod {
 
 #[derive(Default)]
 pub struct HomeData {
-    pub recently_played: Loadable<Vec<PlayHistory>>,
-    pub top_artists: Loadable<Vec<Artist>>,
     /// Active period selected for top songs.
     pub top_period: TopPeriod,
     /// Whether the user has chosen a period during this session, preventing
@@ -698,51 +693,15 @@ pub struct HomeData {
     pub top_songs_complete: bool,
     pub top_songs_by_period_loading: [bool; 3],
     pub top_songs_by_period_complete: [bool; 3],
-    pub recommendations: Loadable<Vec<Track>>,
-    pub made_for_you: Loadable<Vec<Playlist>>,
-    /// Whether the displayed cards came from the personalized session route.
-    pub made_for_you_personalized: bool,
-    /// Independent request serial: playback readiness can supersede a fallback.
-    pub made_for_you_generation: u64,
-    /// One outstanding shelf answer counts toward the Home refresh.
-    pub made_for_you_loading: bool,
-    /// Whether playback was ready when the current shelf request began.
-    pub made_for_you_session_requested: bool,
-    pub top_mixes: Loadable<Vec<Playlist>>,
-    /// The latest releases from followed artists, newest first.
-    pub new_releases: Loadable<Vec<Album>>,
-    pub new_releases_generation: u64,
-    /// One outstanding New releases answer counts toward the Home refresh.
-    pub new_releases_loading: bool,
-    /// The songs of `new_releases`, for the New releases page, and the
-    /// releases they were read for.
-    pub new_release_tracks: Loadable<Vec<Track>>,
-    pub new_release_tracks_for: Vec<String>,
-    pub new_release_tracks_generation: u64,
-    /// Saved podcasts with their newest episodes, in library order, for the
-    /// podcast shelf. A refresh replaces them only once it answers.
-    pub podcasts: Vec<(Show, Vec<Episode>)>,
-    /// The Home generation whose podcast episodes were last asked for.
-    pub podcasts_generation: u64,
     pub generation: u64,
     pub top_songs_generation: u64,
     pub top_songs_generations: [u64; 3],
-    pub requested: bool,
-    pub loaded_at: Option<Instant>,
-    /// Answers the current refresh still waits for.
-    pub awaiting: usize,
-    /// An answer of the current refresh failed, so the shelves may show
-    /// older, cached rows: the network coming back reads them again.
-    pub refresh_failed: bool,
-    /// Spotify answered for the podcasts, or there are none to ask about,
-    /// so a late cache does not bring back what it showed before.
-    pub podcasts_answered: bool,
 }
 
 /// What the top bar's spinner says the app is waiting for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BackgroundActivity {
-    /// The playlist list or Home is being read again behind what it shows.
+    /// The playlist list is being read again behind what it shows.
     Library,
     /// A check for a newer release.
     Updates,
@@ -750,15 +709,10 @@ pub enum BackgroundActivity {
     Spotify,
 }
 
-/// What Home last showed for one account, shown at the next start while
-/// Home is read again.
+/// Top-track previews by account. Older Home snapshot fields are ignored.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct HomeSnapshot {
-    /// `None` for a shelf Spotify had not answered for, so it loads again
-    /// at the next start instead of showing as empty.
-    pub recently_played: Option<Vec<PlayHistory>>,
-    pub top_artists: Option<Vec<Artist>>,
     /// Last 4 weeks top tracks preview (retained for backward compatibility).
     pub top_tracks: Option<Vec<Track>>,
     /// Last 6 months top tracks preview.
@@ -767,15 +721,6 @@ pub struct HomeSnapshot {
     pub top_tracks_long: Option<Vec<Track>>,
     /// Active period selected for top songs.
     pub top_period: TopPeriod,
-    /// The ordered shelf and its origin, retained across restarts.
-    pub made_for_you: Option<Vec<Playlist>>,
-    pub made_for_you_personalized: bool,
-    pub top_mixes: Option<Vec<Playlist>>,
-    pub new_releases: Option<Vec<Album>>,
-    /// Legacy search shelves, read for compatibility with older cache files.
-    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub discover: std::collections::BTreeMap<String, Vec<Playlist>>,
-    pub podcasts: Vec<(Show, Vec<Episode>)>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1311,6 +1256,7 @@ pub enum Action {
     /// Send the account to a receiver found on the local network.
     ActivateReceiver(Box<crate::zeroconf::Receiver>),
     RefreshDevices,
+    RefreshPlayback,
     /// List this computer's audio outputs for the device picker.
     ListOutputDevices,
     /// Start Spotifast when the person logs in, this way, or not at all.
@@ -1376,6 +1322,7 @@ pub enum Action {
     Reload(Page),
     SignIn,
     CancelSignIn,
+    RetryWebVerification(crate::api::ApiSource),
     SignOut,
     /// Add, replace, or remove the optional personal Web API app.
     ConfigurePersonalWebApp,

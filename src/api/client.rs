@@ -12,10 +12,12 @@ use std::time::{Duration, Instant};
 use reqwest::{Method, StatusCode};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 use tokio::sync::Semaphore;
 
 use super::ApiSource;
+use super::limits::{self, Block, Diagnostics, Limits};
 use super::models::*;
 use crate::http::Http;
 
@@ -23,7 +25,8 @@ const BASE_URL: &str = "https://api.spotify.com/v1";
 const MAX_IN_FLIGHT: usize = 6;
 const MAX_BACKGROUND_IN_FLIGHT: usize = 4;
 const RATE_LIMIT_RETRIES: u32 = 3;
-const MAX_RETRY_AFTER: Duration = Duration::from_secs(30);
+const RATE_WAIT_BUDGET: Duration = Duration::from_secs(30);
+const PARTNER_MAX_RETRY_AFTER: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, Error)]
 pub enum ApiError {
@@ -35,12 +38,26 @@ pub enum ApiError {
     RateLimited,
     #[error("Spotify's Development Mode quota is exhausted; try again after the quota resets")]
     QuotaExhausted,
+    #[error("{}", retry_message(*quota, *retry_at))]
+    RetryAfter { quota: bool, retry_at: i64 },
     #[error("your Spotify sign-in expired; please sign in again")]
     SignInExpired { api_source: ApiSource },
     #[error("network error: {0}")]
     Network(String),
     #[error("unexpected response from Spotify: {0}")]
     Decode(String),
+}
+
+fn retry_message(quota: bool, retry_at: i64) -> String {
+    let message = if quota {
+        "Spotify's quota is exhausted"
+    } else {
+        "Spotify is rate limiting requests"
+    };
+    format!(
+        "{message}. Try again after {}",
+        limits::retry_time(retry_at)
+    )
 }
 
 impl ApiError {
@@ -51,6 +68,20 @@ impl ApiError {
         }
     }
 
+    pub fn retry_at(&self) -> Option<i64> {
+        match self {
+            Self::RetryAfter { retry_at, .. } => Some(*retry_at),
+            _ => None,
+        }
+    }
+
+    pub fn is_limited(&self) -> bool {
+        matches!(
+            self,
+            Self::RateLimited | Self::QuotaExhausted | Self::RetryAfter { .. }
+        )
+    }
+
     pub fn is_network(&self) -> bool {
         matches!(self, Self::Network(_))
     }
@@ -58,6 +89,7 @@ impl ApiError {
 
 impl From<reqwest::Error> for ApiError {
     fn from(error: reqwest::Error) -> Self {
+        let error = error.without_url();
         if error.is_decode() {
             Self::Decode(error.to_string())
         } else {
@@ -75,13 +107,6 @@ fn is_quota_exhausted(body: &str) -> bool {
         .is_some_and(|reason| reason == "QUOTA_EXCEEDED")
 }
 
-/// The endpoint a request asked for, without the host or query: enough to
-/// tell which endpoint spends which app's quota.
-fn logged_path(path: &str) -> &str {
-    let path = path.strip_prefix(BASE_URL).unwrap_or(path);
-    path.split('?').next().unwrap_or_default()
-}
-
 /// Where bearer tokens come from.
 ///
 /// The Web API is driven by a registered application's PKCE grant, refreshed
@@ -94,6 +119,11 @@ pub enum TokenProvider {
 }
 
 impl TokenProvider {
+    fn registration(&self) -> &str {
+        let Self::Web(tokens) = self;
+        &tokens.registration
+    }
+
     async fn access_token(&self) -> Result<String> {
         match self {
             Self::Web(tokens) => tokens.access_token(None).await,
@@ -110,6 +140,7 @@ impl TokenProvider {
 pub struct WebTokens {
     http: Http,
     token: tokio::sync::Mutex<crate::auth::StoredToken>,
+    registration: String,
     lease: crate::credentials::Lease,
     remember: std::sync::atomic::AtomicBool,
     storage_error: std::sync::Arc<dyn Fn(crate::credentials::Error) + Send + Sync>,
@@ -126,6 +157,7 @@ impl WebTokens {
     ) -> std::sync::Arc<Self> {
         std::sync::Arc::new(Self {
             http: http.into(),
+            registration: format!("{:x}", Sha256::digest(token.client_id.as_bytes())),
             token: tokio::sync::Mutex::new(token),
             lease,
             remember: std::sync::atomic::AtomicBool::new(false),
@@ -293,6 +325,8 @@ pub struct NetActivity {
     /// How many times Spotify answered the shared app with "too many
     /// requests", so the interface can suggest a personal app.
     shared_rate_limits: AtomicU64,
+    pub(crate) limits: Limits,
+    pub(crate) diagnostics: Diagnostics,
 }
 
 impl Default for NetActivity {
@@ -302,6 +336,8 @@ impl Default for NetActivity {
             in_flight: AtomicUsize::new(0),
             busy_since_ms: AtomicU64::new(0),
             shared_rate_limits: AtomicU64::new(0),
+            limits: Limits::default(),
+            diagnostics: Diagnostics::default(),
         }
     }
 }
@@ -345,6 +381,7 @@ impl NetActivity {
 
 tokio::task_local! {
     static UNSEEN: ();
+    static TRIGGER: (&'static str, bool);
 }
 
 /// Runs requests nothing on screen waits for without showing them as
@@ -353,6 +390,15 @@ tokio::task_local! {
 /// the "Waiting for Spotify" spinner up over an app that is ready to use.
 pub async fn unseen<F: std::future::Future>(future: F) -> F::Output {
     UNSEEN.scope((), future).await
+}
+
+/// The fixed operation name and whether it is a poll that must skip waits.
+pub(crate) async fn with_trigger<F: std::future::Future>(
+    trigger: &'static str,
+    poll: bool,
+    future: F,
+) -> F::Output {
+    TRIGGER.scope((trigger, poll), future).await
 }
 
 /// Decrements the in-flight count even if the request future is dropped.
@@ -377,13 +423,12 @@ impl Drop for ActivityGuard<'_> {
 
 pub struct ApiClient {
     #[cfg(test)]
-    base_url: Option<String>,
+    pub(crate) base_url: Option<String>,
     http: Http,
     tokens: Mutex<Option<TokenProvider>>,
     limiter: Semaphore,
     background_limiter: Semaphore,
     queue_writes: tokio::sync::Mutex<()>,
-    cooldown_until: tokio::sync::Mutex<Instant>,
     partner_cooldown_until: tokio::sync::Mutex<Instant>,
     search_limit: u32,
     artist_albums_limit: u32,
@@ -408,7 +453,6 @@ impl ApiClient {
             limiter: Semaphore::new(MAX_IN_FLIGHT),
             background_limiter: Semaphore::new(MAX_BACKGROUND_IN_FLIGHT),
             queue_writes: tokio::sync::Mutex::new(()),
-            cooldown_until: tokio::sync::Mutex::new(Instant::now()),
             partner_cooldown_until: tokio::sync::Mutex::new(Instant::now()),
             search_limit,
             artist_albums_limit,
@@ -426,12 +470,6 @@ impl ApiClient {
         self.background_limiter.acquire().await.ok()
     }
 
-    /// The Home section's `sp_t` field, from an already verified Web API
-    /// grant. This is never sent to the Web API under the playback identity.
-    pub(crate) async fn home_context_token(&self) -> Result<String> {
-        self.provider()?.access_token().await
-    }
-
     /// A new authorization gets its own provider and request cooldown. An old
     /// request must never pick up a replacement account's credentials.
     pub fn for_authorization(&self, provider: TokenProvider) -> Self {
@@ -442,6 +480,11 @@ impl ApiClient {
             self.artist_albums_limit,
             self.source,
         );
+        #[cfg(test)]
+        let client = Self {
+            base_url: self.base_url.clone(),
+            ..client
+        };
         client.set_token_provider(Some(provider));
         client
     }
@@ -492,7 +535,7 @@ impl ApiClient {
                 .and_then(|value| value.to_str().ok())
                 .and_then(|value| value.parse::<u64>().ok())
                 .unwrap_or(1);
-            let wait = Duration::from_secs(seconds).min(MAX_RETRY_AFTER);
+            let wait = Duration::from_secs(seconds).min(PARTNER_MAX_RETRY_AFTER);
             let mut cooldown = self.partner_cooldown_until.lock().await;
             *cooldown = (*cooldown).max(Instant::now() + wait);
             return Err(ApiError::RateLimited);
@@ -506,24 +549,22 @@ impl ApiClient {
         response.json().await.map_err(ApiError::from)
     }
 
-    /// Whether requests are waiting out a `Retry-After` from Spotify.
-    pub async fn cooling_down(&self) -> bool {
-        *self.cooldown_until.lock().await > Instant::now()
+    /// Whether this registration has an ordinary Web API cooldown.
+    pub fn cooling_down(&self, method: &str, endpoint: &str) -> bool {
+        self.provider().is_ok_and(|provider| {
+            self.activity
+                .limits
+                .block(provider.registration(), method, endpoint)
+                .is_some()
+        })
     }
 
-    async fn wait_for_cooldown(&self) {
-        loop {
-            let until = *self.cooldown_until.lock().await;
-            let Some(wait) = until.checked_duration_since(Instant::now()) else {
-                return;
-            };
-            tokio::time::sleep(wait).await;
-        }
-    }
-
-    pub(super) async fn extend_cooldown(&self, wait: Duration) {
-        let mut until = self.cooldown_until.lock().await;
-        *until = (*until).max(Instant::now() + wait);
+    #[cfg(test)]
+    pub(super) fn extend_cooldown(&self, wait: Duration) {
+        let provider = self.provider().unwrap();
+        self.activity
+            .limits
+            .record(provider.registration(), "", "", false, wait);
     }
 
     // ---- transport -------------------------------------------------------
@@ -556,29 +597,56 @@ impl ApiClient {
             format!("{base}{path}")
         };
         let provider = self.provider()?;
-        let started = Instant::now();
-        // This is one logical request even when it waits for another request
-        // or for a Retry-After cooldown. Keep the interface's activity signal
-        // alive for that whole wait, not only while bytes are on the wire.
+        let (trigger, poll) = TRIGGER
+            .try_with(|value| *value)
+            .unwrap_or(("web-api", false));
+        let endpoint = limits::endpoint(path);
+        let source = self.source.as_str();
+        let registration = provider.registration();
         let _activity = ActivityGuard::begin(&self.activity);
-
-        let mut attempt = 0;
+        let mut attempt = 0_u32;
+        let mut wait_budget = RATE_WAIT_BUDGET;
+        let mut rate_retries = 0_u32;
         let queue_write = method == Method::POST && path == "/me/player/queue";
+        let block_error = |block: Block| ApiError::RetryAfter {
+            quota: block.quota,
+            retry_at: block.at,
+        };
         loop {
-            attempt = u32::saturating_add(attempt, 1);
             let permit = self
                 .limiter
                 .acquire()
                 .await
                 .map_err(|_| ApiError::NotSignedIn)?;
-            // After the permit: a 429 answered while this request queued has
-            // extended the cooldown, and sending now would only earn another.
-            self.wait_for_cooldown().await;
-            let token = provider.access_token().await?;
-            let mut request = self
-                .http
-                .client()
-                .map_err(ApiError::Network)?
+            let mut block = self
+                .activity
+                .limits
+                .block(registration, method.as_str(), endpoint);
+            let mut token = None;
+            if block.is_none() {
+                token = Some(provider.access_token().await?);
+                // A concurrent request may have hit a limit during a token refresh.
+                block = self
+                    .activity
+                    .limits
+                    .block(registration, method.as_str(), endpoint);
+            }
+            if let Some(block) = block {
+                drop(permit);
+                let wait = self.activity.limits.remaining(block.at);
+                if block.quota || poll || (!queue_write && wait > wait_budget) {
+                    self.activity
+                        .diagnostics
+                        .blocked(source, method.as_str(), endpoint);
+                    return Err(block_error(block));
+                }
+                wait_budget = wait_budget.saturating_sub(wait);
+                tokio::time::sleep(wait).await;
+                continue;
+            }
+            let token = token.expect("the unblocked request has a token");
+            let http = self.http.web_client().map_err(ApiError::Network)?;
+            let mut request = http
                 .request(method.clone(), &url)
                 .bearer_auth(&token)
                 .query(query);
@@ -591,61 +659,78 @@ impl ApiClient {
             } else if matches!(method, Method::PUT | Method::POST | Method::DELETE) {
                 request = request.header(reqwest::header::CONTENT_LENGTH, "0");
             }
-            let response = request.send().await?;
+            let request = request.build()?;
+            attempt = attempt.saturating_add(1);
+            let mut report = self.activity.diagnostics.attempt(
+                source,
+                method.as_str(),
+                endpoint,
+                trigger,
+                attempt,
+            );
+            let response = match http.execute(request).await {
+                Ok(response) => response,
+                Err(error) => {
+                    report.finish(if error.is_timeout() {
+                        "timeout"
+                    } else {
+                        "network-error"
+                    });
+                    return Err(error.into());
+                }
+            };
             let status = response.status();
+            report.received(status.as_u16());
 
             if status == StatusCode::UNAUTHORIZED && attempt == 1 {
+                report.finish(status.as_u16());
+                drop(report);
                 drop(permit);
                 provider.invalidate(&token).await;
                 continue;
             }
             if status == StatusCode::TOO_MANY_REQUESTS {
-                let wait = response
-                    .headers()
-                    .get(reqwest::header::RETRY_AFTER)
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(|value| value.parse::<u64>().ok())
-                    .map_or(Duration::from_secs(1), Duration::from_secs);
+                let headers = response.headers().clone();
                 let text = response.text().await.unwrap_or_default();
-                if is_quota_exhausted(&text) {
-                    return Err(ApiError::QuotaExhausted);
-                }
-                // A rejected queue append is safe to retry. Keep its place
-                // in the write lock and honor the full server-requested wait.
-                // Other requests retain their existing bounded retry policy.
-                let wait = if queue_write {
-                    wait
-                } else {
-                    wait.min(MAX_RETRY_AFTER)
-                };
-                log::warn!("Spotify rate limit source={} wait={wait:?}", self.source);
-                self.activity.note_rate_limit(self.source);
-                log::info!(
-                    "Spotify cooldown source={} duration_ms={}",
-                    self.source,
-                    wait.as_millis()
+                let quota = is_quota_exhausted(&text);
+                report.finish(if quota { "429-quota" } else { "429-rate" });
+                let wait = limits::retry_after(&headers, quota);
+                let block = self.activity.limits.record(
+                    registration,
+                    method.as_str(),
+                    endpoint,
+                    quota,
+                    wait,
                 );
+                drop(report);
+                self.activity
+                    .diagnostics
+                    .limited(source, method.as_str(), endpoint, block);
                 drop(permit);
-                self.extend_cooldown(wait).await;
-                if !queue_write && attempt > RATE_LIMIT_RETRIES {
-                    return Err(ApiError::RateLimited);
+                if !quota {
+                    self.activity.note_rate_limit(self.source);
                 }
+                if quota || poll || (!queue_write && rate_retries >= RATE_LIMIT_RETRIES) {
+                    return Err(block_error(block));
+                }
+                rate_retries = rate_retries.saturating_add(1);
                 continue;
             }
             if status.is_server_error() && method == Method::GET && attempt == 1 {
+                report.finish(status.as_u16());
+                drop(report);
                 drop(permit);
                 tokio::time::sleep(Duration::from_millis(800)).await;
                 continue;
             }
-            let text = response.text().await?;
-            log::debug!(
-                "Spotify request source={} method={} path={} status={} duration_ms={}",
-                self.source,
-                method,
-                logged_path(path),
-                status.as_u16(),
-                started.elapsed().as_millis()
-            );
+            let text = match response.text().await {
+                Ok(text) => text,
+                Err(error) => {
+                    report.finish(format!("{}-body-error", status.as_u16()));
+                    return Err(error.into());
+                }
+            };
+            report.finish(status.as_u16());
             if status.is_success() {
                 return Ok(text);
             }
@@ -1584,7 +1669,10 @@ mod tests {
             ApiSource::Personal,
         );
         client.base_url = Some(format!("http://{address}"));
-        client.extend_cooldown(Duration::from_secs(60)).await;
+        client
+            .activity
+            .limits
+            .record("shared", "", "", false, Duration::from_secs(60));
         let query = serde_json::json!({});
         assert!(matches!(
             client.partner_request("dummy", "dummy", &query).await,
@@ -1800,7 +1888,7 @@ mod tests {
             async move { client.send(Method::GET, "/ping", &[], None).await }
         });
         tokio::time::sleep(Duration::from_millis(50)).await;
-        client.extend_cooldown(Duration::from_millis(400)).await;
+        client.extend_cooldown(Duration::from_millis(400));
         let cooldown_started = Instant::now();
         drop(permits);
         let (mut socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
@@ -2087,6 +2175,98 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn long_cooldowns_stop_wire_retries_for_the_app_or_the_affected_route() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for quota in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0; 4096];
+                assert!(socket.read(&mut request).await.unwrap() > 0);
+                let body = if quota {
+                    r#"{"error":{"status":429,"reason":"QUOTA_EXCEEDED"}}"#
+                } else {
+                    r#"{"error":{"status":429}}"#
+                };
+                let reply = format!(
+                    "HTTP/1.1 429 Too Many Requests
+Retry-After: 86400
+Content-Length: {}
+Connection: close
+
+{body}",
+                    body.len()
+                );
+                socket.write_all(reply.as_bytes()).await.unwrap();
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(150), listener.accept())
+                        .await
+                        .is_err()
+                );
+            });
+
+            let client = client_with_token(Some(base), "test-only");
+            let error = tokio::time::timeout(Duration::from_secs(2), client.me())
+                .await
+                .unwrap()
+                .unwrap_err();
+            assert!(matches!(error, ApiError::RetryAfter { quota: actual, .. } if actual == quota));
+            let deadline = error.retry_at().unwrap();
+            assert!(client.activity.limits.remaining(deadline) > Duration::from_secs(86_390));
+            let provider = client.provider().unwrap();
+            let mut rebuilt = client.for_authorization(provider.clone());
+            rebuilt.base_url = client.base_url.clone();
+            assert_eq!(rebuilt.me().await.unwrap_err().retry_at(), Some(deadline));
+            assert_eq!(
+                client
+                    .activity
+                    .limits
+                    .block(provider.registration(), "GET", "/search")
+                    .is_none(),
+                quota
+            );
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_scheduled_playback_poll_stops_on_the_first_rate_limit() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = client_with_token(
+            Some(format!("http://{}", listener.local_addr().unwrap())),
+            "test-only",
+        );
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            assert!(socket.read(&mut [0; 4096]).await.unwrap() > 0);
+            socket
+                .write_all(
+                    b"HTTP/1.1 429 Too Many Requests
+Retry-After: 0
+Content-Length: 0
+Connection: close
+
+",
+                )
+                .await
+                .unwrap();
+            assert!(
+                tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                    .await
+                    .is_err()
+            );
+        });
+        let result = with_trigger("scheduled-playback", true, client.playback_state()).await;
+        assert!(matches!(
+            result,
+            Err(ApiError::RetryAfter { quota: false, .. })
+        ));
+        server.await.unwrap();
+    }
+
     #[test]
     fn quota_exhaustion_is_distinct_from_an_ordinary_rate_limit() {
         assert!(is_quota_exhausted(
@@ -2099,12 +2279,17 @@ mod tests {
 
     #[test]
     fn logged_path_drops_the_host_and_query() {
-        assert_eq!(logged_path("/me/playlists"), "/me/playlists");
+        assert_eq!(limits::endpoint("/me/playlists"), "/me/playlists");
         assert_eq!(
-            logged_path("https://api.spotify.com/v1/me/playlists?offset=50&limit=50"),
+            limits::endpoint("https://api.spotify.com/v1/me/playlists?offset=50&limit=50"),
             "/me/playlists"
         );
-        assert_eq!(logged_path("/search?q=secret&type=track"), "/search");
+        assert_eq!(limits::endpoint("/search?q=secret&type=track"), "/search");
+        assert_eq!(
+            limits::endpoint("/artists/private-id/albums"),
+            "/artists/{id}/albums"
+        );
+        assert_eq!(limits::endpoint("/unknown/private-id"), "other");
     }
 
     /// A background check of a grant is not activity the interface shows;
@@ -2123,24 +2308,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cooldown_state_is_owned_by_one_session() {
-        let activity = Arc::new(NetActivity::default());
-        let shared = ApiClient::new(
-            crate::http::plain_client(),
-            activity.clone(),
-            20,
-            50,
-            ApiSource::Shared,
-        );
-        let personal = ApiClient::new(
-            crate::http::plain_client(),
-            activity,
-            10,
-            10,
-            ApiSource::Personal,
-        );
-        shared.extend_cooldown(Duration::from_secs(10)).await;
-        assert!(*shared.cooldown_until.lock().await > Instant::now());
-        assert!(*personal.cooldown_until.lock().await <= Instant::now());
+    async fn cooldown_state_is_owned_by_one_registration() {
+        let limits = Limits::default();
+        limits.record("first", "GET", "/me", false, Duration::from_secs(10));
+        assert!(limits.block("first", "GET", "/search").is_some());
+        assert!(limits.block("second", "GET", "/me").is_none());
     }
 }

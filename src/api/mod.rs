@@ -4,6 +4,7 @@ use std::fmt;
 
 pub mod client;
 pub mod gateway;
+pub(crate) mod limits;
 pub mod models;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -12,12 +13,18 @@ pub enum ApiSource {
     Personal,
 }
 
+impl ApiSource {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Shared => "shared",
+            Self::Personal => "personal",
+        }
+    }
+}
+
 impl fmt::Display for ApiSource {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Shared => formatter.write_str("shared"),
-            Self::Personal => formatter.write_str("personal"),
-        }
+        formatter.write_str(self.as_str())
     }
 }
 

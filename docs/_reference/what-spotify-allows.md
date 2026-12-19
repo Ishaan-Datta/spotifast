@@ -26,8 +26,7 @@ Spotifast uses the Web API for:
   visibility, adding and removing songs, reordering songs, and following and
   unfollowing. The playlist view reports how many people saved a playlist.
   Custom playlist cover uploads are available since 0.9.0.
-- **Catalogue:** albums, artists, tracks, shows, episodes, search, and
-  recommendations. Artist pages include top tracks, releases, and related
+- **Catalogue:** albums, artists, tracks, shows, episodes, search. Artist pages include top tracks, releases, and related
   artists.
 - **Playback control:** listing devices, transferring playback, play, pause,
   next, previous, seek, shuffle, repeat, volume, and reading or adding to the
@@ -109,21 +108,6 @@ clients. Spotifast uses its session for:
   is asked again after one minute, then two, four and eight, five asks in
   all; the ID shows until a name arrives.
 - **Precise EP types** for releases that the Web API groups with singles.
-- **Made for you** through Spotify's personalized Home section. This private
-  request uses the playback session and an already verified Web API grant;
-  when it succeeds, it does not spend the Web API's playlist-search quota.
-  If it fails, a Web API playlist-name search can supply approximate
-  results in the same **Made for you** shelf. Spotify may change the private Home
-  response without a Web API version change.
-- **Your top mixes** through the same personalized Home read, from Spotify's
-  top mixes section. Search cannot find these personal mixes, so there is no
-  fallback: without local playback the shelf stays hidden.
-- **New releases** from Spotify's own new-releases feed, the private
-  Pathfinder query (`queryWhatsNewFeed`) behind the bell in Spotify's apps.
-  It is only read; the request that marks its items as seen is never sent.
-  When it fails, the Web API's followed artists and their latest albums and
-  singles stand in, for up to 50 artists. The songs on the New releases page
-  come from two batched metadata reads over the session.
 - **Hide in this playlist** for songs in Spotify's own playlists, such as
   Discover Weekly and the other mixes made for you, through the session's
   collection service: the account's `playcontextbans` set, one item per
@@ -243,7 +227,7 @@ The Web API and librespot do not provide these features:
   A Blend that a Spotify app already made opens like any playlist, with
   who added each song, but Spotifast cannot start or manage one.
 - **Spotify DJ.** Its special playlist context does not expose playable tracks
-  to librespot, so Spotifast leaves its card out of Made for you. See
+  to librespot. See
   [librespot issue #1604](https://github.com/librespot-org/librespot/issues/1604).
 - **Lossless through librespot.** librespot does not receive lossless streams.
   The optional [Soloist player](/soloist/) uses Spotify's own implementation.

@@ -395,12 +395,6 @@ pub fn popup(app: &mut App, ctx: &egui::Context) {
                 ui.set_width(width);
                 ui.horizontal(|ui| {
                     ui.add_space(6.0);
-                    theme::text(
-                        ui,
-                        gettext(locale, "Connect to a device").as_ref(),
-                        theme::bold(16.0),
-                        palette.text,
-                    );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if app.devices_loading {
                             theme::spinner(ui, 16.0, palette.accent);
@@ -410,12 +404,27 @@ pub fn popup(app: &mut App, ctx: &egui::Context) {
                             15.0,
                             palette.secondary,
                             palette.text,
-                            &gettext(locale, "Refresh"),
+                            &gettext(locale, "Refresh devices"),
                         )
                         .clicked()
                         {
                             app.actions.push(Action::RefreshDevices);
                         }
+                        let refresh = gettext(locale, "Refresh playback");
+                        if theme::link(ui, refresh.as_ref(), theme::medium(12.0), palette.secondary)
+                            .on_hover_text(refresh)
+                            .clicked()
+                        {
+                            app.actions.push(Action::RefreshPlayback);
+                        }
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            theme::text(
+                                ui,
+                                gettext(locale, "Connect to a device").as_ref(),
+                                theme::bold(16.0),
+                                palette.text,
+                            );
+                        });
                     });
                 });
                 ui.add_space(4.0);

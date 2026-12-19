@@ -12,18 +12,28 @@ use crate::settings::ProxyConfig;
 /// on the next request.
 #[derive(Clone)]
 pub struct Http {
-    inner: Arc<RwLock<Result<reqwest::Client, String>>>,
+    inner: Arc<RwLock<Result<Transports, String>>>,
+}
+
+struct Transports {
+    general: reqwest::Client,
+    web_api: reqwest::Client,
 }
 
 impl Http {
     pub fn new(client: reqwest::Client) -> Self {
         Self {
-            inner: Arc::new(RwLock::new(Ok(client))),
+            inner: Arc::new(RwLock::new(Ok(Transports {
+                general: client.clone(),
+                web_api: client,
+            }))),
         }
     }
 
     pub fn from_proxy(proxy: &ProxyConfig) -> Result<Self, String> {
-        build_client(proxy).map(Self::new)
+        Ok(Self {
+            inner: Arc::new(RwLock::new(Ok(build_transports(proxy)?))),
+        })
     }
 
     /// Keep the interface available to repair settings without permitting
@@ -34,8 +44,10 @@ impl Http {
         }
     }
 
-    pub fn replace(&self, client: reqwest::Client) {
-        *self.inner.write().unwrap_or_else(|lock| lock.into_inner()) = Ok(client);
+    pub fn replace_proxy(&self, proxy: &ProxyConfig) -> Result<(), String> {
+        let transports = build_transports(proxy)?;
+        *self.inner.write().unwrap_or_else(|lock| lock.into_inner()) = Ok(transports);
+        Ok(())
     }
 
     pub fn block(&self, error: String) {
@@ -46,7 +58,18 @@ impl Http {
         self.inner
             .read()
             .unwrap_or_else(|lock| lock.into_inner())
-            .clone()
+            .as_ref()
+            .map(|transport| transport.general.clone())
+            .map_err(Clone::clone)
+    }
+
+    pub(crate) fn web_client(&self) -> Result<reqwest::Client, String> {
+        self.inner
+            .read()
+            .unwrap_or_else(|lock| lock.into_inner())
+            .as_ref()
+            .map(|transport| transport.web_api.clone())
+            .map_err(Clone::clone)
     }
 }
 
@@ -60,6 +83,19 @@ impl From<reqwest::Client> for Http {
     fn from(client: reqwest::Client) -> Self {
         Self::new(client)
     }
+}
+
+fn build_transports(proxy: &ProxyConfig) -> Result<Transports, String> {
+    Ok(Transports {
+        general: build_client(proxy)?,
+        // Keep retries visible to API diagnostics and avoid replaying writes.
+        web_api: client_builder(proxy)?
+            .retry(reqwest::retry::never())
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|error| error.without_url().to_string())?,
+    })
 }
 
 pub fn build_client(proxy: &ProxyConfig) -> Result<reqwest::Client, String> {
@@ -182,7 +218,7 @@ mod tests {
         let api = http.clone();
         assert!(artwork.client().is_err());
         assert!(api.client().is_err());
-        http.replace(build_client(&ProxyConfig::Off).unwrap());
+        http.replace_proxy(&ProxyConfig::Off).unwrap();
         assert!(artwork.client().is_ok());
         assert!(api.client().is_ok());
     }
@@ -191,15 +227,10 @@ mod tests {
     fn replacing_the_client_is_visible_to_clones() {
         let http = Http::default();
         let clone = http.clone();
-        let replacement = plain_builder()
-            .user_agent("spotifast-test")
-            .build()
-            .unwrap();
-        http.replace(replacement.clone());
-        // Distinct Client values still share the pool after a replace; the
-        // lock is what matters, and a second replace of a dummy client
-        // must not panic.
-        clone.replace(plain_client());
+        http.block("temporary configuration failure".into());
+        assert!(clone.web_client().is_err());
+        clone.replace_proxy(&ProxyConfig::Off).unwrap();
+        assert!(http.web_client().is_ok());
     }
 
     #[test]

@@ -13,7 +13,6 @@ pub mod library;
 mod line;
 pub mod login;
 mod lyrics;
-pub mod new_releases;
 pub mod player_bar;
 mod prerelease;
 pub mod queue;
@@ -381,7 +380,6 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
                             match page {
                                 Page::Home => home::show(app, ui),
                                 Page::TopSongs => collection::top_songs(app, ui),
-                                Page::NewReleases => new_releases::page(app, ui),
                                 Page::Search => search::show(app, ui),
                                 Page::LikedSongs => collection::liked(app, ui),
                                 Page::Albums | Page::Artists | Page::Podcasts | Page::Episodes => {

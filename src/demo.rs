@@ -121,15 +121,6 @@ const PLAYLISTS: &[&str] = &[
     "Kitchen jams",
 ];
 
-const TOP_MIXES: &[(&str, &str)] = &[
-    ("Downtempo Mix", "Bonobo, Khruangbin and Floating Points"),
-    ("Nils Frahm Mix", "Nils Frahm, Jon Hopkins and Four Tet"),
-    ("Electronic Mix", "Four Tet, Floating Points and Bonobo"),
-    ("Chill Mix", "Khruangbin, Sault and Nils Frahm"),
-    ("Hip Hop Mix", "Little Simz, Sault and Khruangbin"),
-    ("2010s Mix", "Jon Hopkins, Bonobo and Four Tet"),
-];
-
 fn artist_ref(index: usize) -> ArtistRef {
     ArtistRef {
         id: Some(format!("art{index}")),
@@ -238,24 +229,6 @@ fn playlist(index: usize) -> Playlist {
                 12_345 + index as u64
             },
         }),
-        ..Playlist::default()
-    }
-}
-
-fn top_mix(index: usize) -> Playlist {
-    let (name, artists) = TOP_MIXES[index % TOP_MIXES.len()];
-    Playlist {
-        id: format!("mix{index}"),
-        name: name.to_string(),
-        uri: format!("spotify:playlist:mix{index}"),
-        description: Some(artists.to_string()),
-        images: image(600 + index as u32),
-        owner: Owner {
-            id: Some("spotify".into()),
-            display_name: Some("Spotify".into()),
-            uri: None,
-        },
-        tracks: Some(TrackCount { total: 50 }),
         ..Playlist::default()
     }
 }
@@ -559,40 +532,6 @@ pub fn populate(app: &mut App) {
         ),
     );
 
-    // Home.
-    app.home.requested = true;
-    app.home.loaded_at = Some(Instant::now());
-    // Played from playlists, an album, Liked Songs, and on their own, as
-    // Spotify's history reports them, for Home's quick-access tiles.
-    let contexts = [
-        Some("spotify:playlist:pl1".to_string()),
-        Some("spotify:playlist:pl1".to_string()),
-        None,
-        Some("spotify:album:alb2".to_string()),
-        Some("spotify:user:demo:collection".to_string()),
-        Some("spotify:playlist:pl4".to_string()),
-        None,
-        Some("spotify:album:alb0".to_string()),
-        Some("spotify:playlist:pl6".to_string()),
-    ];
-    app.home.recently_played = Loadable::Loaded(
-        tracks
-            .iter()
-            .skip(5)
-            .take(12)
-            .enumerate()
-            .map(|(index, track)| PlayHistory {
-                track: track.clone(),
-                played_at: Some("2026-08-26T21:12:00Z".into()),
-                context: contexts.get(index).cloned().flatten().map(|uri| {
-                    crate::api::models::Context {
-                        kind: uri.split(':').nth(1).unwrap_or_default().to_string(),
-                        uri,
-                    }
-                }),
-            })
-            .collect(),
-    );
     // Recents tab (queue sidebar) – deduped, timestamped, paginated.
     let recents_now = Timestamp::now();
     app.recents.items = tracks
@@ -615,38 +554,6 @@ pub fn populate(app: &mut App) {
     let millis = oldest.as_second() * 1000 + i64::from(oldest.subsec_nanosecond() / 1_000_000);
     app.recents.after = Some(millis.to_string());
     app.recents.complete = false;
-    // Podcast shelf: episodes to continue and new ones, dated from today so
-    // the new ones stay new.
-    let today = jiff::Zoned::now().date();
-    app.home.podcasts = (0..4)
-        .map(|show_index| {
-            let episodes = (0..3)
-                .map(|position| {
-                    let mut episode = episode(show_index * 3 + position, show_index);
-                    let age = (show_index * 4 + position * 7) as i64;
-                    episode.release_date = today
-                        .checked_sub(jiff::Span::new().days(age))
-                        .ok()
-                        .map(|date| date.to_string());
-                    let started = match (show_index, position) {
-                        (0, 0) => Some(1_200_000),
-                        (1, 1) | (3, 1) => Some(900_000),
-                        (1, 0) | (2, 0) => Some(0),
-                        _ => None,
-                    };
-                    episode.resume_point = Some(ResumePoint {
-                        fully_played: started.is_none(),
-                        resume_position_ms: started.unwrap_or(0),
-                    });
-                    episode.show = None;
-                    episode
-                })
-                .collect();
-            (show(show_index), episodes)
-        })
-        .collect();
-    app.home.podcasts_generation = app.home.generation;
-    app.home.top_artists = Loadable::Loaded((0..8).map(artist).collect());
     let top_preview: Vec<_> = tracks.iter().skip(10).take(10).cloned().collect();
     let top_all: Vec<_> = tracks.iter().skip(10).cloned().collect();
     app.home.top_tracks = Loadable::Loaded(top_preview.clone());
@@ -663,35 +570,6 @@ pub fn populate(app: &mut App) {
     ];
     app.home.top_songs_complete = true;
     app.home.top_songs_by_period_complete = [true, true, true];
-    app.home.recommendations = Loadable::Loaded(tracks.iter().skip(20).take(10).cloned().collect());
-    app.home.made_for_you = Loadable::Loaded(playlists.iter().take(10).cloned().collect());
-    app.home.top_mixes = Loadable::Loaded((0..TOP_MIXES.len()).map(top_mix).collect());
-    // New releases: this autumn's records, newest first, and their songs.
-    let releases: Vec<Album> = (0..8)
-        .map(|index| {
-            let mut release = album(index);
-            release.release_date = Some(format!("2026-10-{:02}", 16 - index * 2));
-            release
-        })
-        .collect();
-    app.home.new_release_tracks = Loadable::Loaded(
-        releases
-            .iter()
-            .enumerate()
-            .flat_map(|(index, release)| {
-                let songs = if release.is_single_release() { 1 } else { 3 };
-                (0..songs).map(move |song| {
-                    let mut track = track(index + song * ALBUMS.len());
-                    track.album = Some(release.clone());
-                    track.artists.clone_from(&release.artists);
-                    track
-                })
-            })
-            .collect(),
-    );
-    app.home.new_release_tracks_for = releases.iter().map(|release| release.uri.clone()).collect();
-    app.home.new_releases = Loadable::Loaded(releases);
-
     // Search.
     app.search.query = "Bonobo".into();
     app.search.committed = "Bonobo".into();
@@ -1175,36 +1053,6 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
     }
     for surface in show.unwrap_or("").split(',').map(str::trim) {
         match surface {
-            "recommendations-denied-before"
-            | "recommendations-denied"
-            | "recommendations-network"
-            | "recommendations-available" => {
-                app.open(Page::Home);
-                app.settings.home.made_for_you.visible = false;
-                app.home.new_releases = Loadable::Loaded(Vec::new());
-                app.home.recently_played = Loadable::Loaded(Vec::new());
-                app.home.top_artists = Loadable::Loaded(Vec::new());
-                app.home.podcasts.clear();
-                app.home.top_tracks = Loadable::Loaded((0..3).map(track).collect());
-                app.settings.home.recommendations.visible = true;
-                if surface == "recommendations-available" {
-                    app.home.recommendations = Loadable::Loaded((3..6).map(track).collect());
-                } else if surface == "recommendations-denied-before" {
-                    // Reference fixture for the old, unhandled HTTP 404 state.
-                    app.home.recommendations = Loadable::Failed("Not Found".into());
-                } else {
-                    app.home.recommendations = Loadable::Loading;
-                    let error = if surface == "recommendations-network" {
-                        crate::api::ApiError::Network("connection interrupted".into())
-                    } else {
-                        crate::api::ApiError::Status {
-                            status: 404,
-                            message: "Not Found".into(),
-                        }
-                    };
-                    app.receive_recommendations(Err(error));
-                }
-            }
             "artist-upcoming" => {
                 app.artist_prereleases.insert(
                     artist(0).uri,
@@ -1428,6 +1276,15 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                 app.user = None;
                 app.settings.web_client_id = Some("developer.spotify.com/dashboard".into());
             }
+            "sign-in-quota" => {
+                app.auth = AuthStatus::VerificationPaused {
+                    source: crate::api::ApiSource::Personal,
+                    retry_at: Timestamp::now().as_millisecond() + 3_600_000,
+                    quota: true,
+                };
+                app.user = None;
+                app.settings.web_client_id = Some(DEMO_CLIENT_ID.into());
+            }
             "sign-in-shared-retired" | "sign-in-unknown-client" | "sign-in-not-allowed" => {
                 use crate::backend::SignInProblem;
                 app.auth = AuthStatus::Refused(match surface {
@@ -1512,13 +1369,6 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                 }
             }
             "devices" => app.show_devices = true,
-            // Home while Spotify has yet to answer for its shelves.
-            "home-loading" => {
-                app.home.recently_played = Loadable::Loading;
-                app.home.top_artists = Loadable::Loading;
-                app.home.made_for_you = Loadable::Loading;
-                app.home.top_mixes = Loadable::NotLoaded;
-            }
             // The device picker's audio outputs, as fastframe-audio lists
             // them on Windows.
             "audio-outputs" => {
@@ -2135,6 +1985,44 @@ mod tests {
         // These frames never advance the clock or take pictures.
         app.reveal_theme_changes = false;
         (ctx, app)
+    }
+
+    #[test]
+    fn home_search_is_clickable_in_both_themes_and_window_sizes() {
+        for (width, height) in [(760.0, 600.0), (1280.0, 800.0)] {
+            for palette in [
+                crate::theme::Palette::light(),
+                crate::theme::Palette::dark(),
+            ] {
+                let (ctx, mut app) = accessible_app("local-home");
+                app.palette = palette;
+                app.open(Page::Home);
+                let size = egui::vec2(width, height);
+                let view = crate::ui::home::show;
+                view_frame_sized(&ctx, &mut app, vec![], view, size);
+                let text = view_frame_sized(&ctx, &mut app, vec![], view, size);
+                let button = text.iter().find(|(text, _)| text == "Search").unwrap().1;
+                assert!(button.right() <= width);
+                for removed in [
+                    "New releases",
+                    "Made for you",
+                    "Your top songs",
+                    "Recently played",
+                ] {
+                    assert!(!text.iter().any(|(text, _)| text == removed));
+                }
+                app.actions.clear();
+                view_frame_sized(
+                    &ctx,
+                    &mut app,
+                    pointer_click(button.center(), egui::PointerButton::Primary),
+                    view,
+                    size,
+                );
+                assert!(matches!(app.actions.as_slice(), [Action::FocusSearch]));
+                app.backend.shutdown();
+            }
+        }
     }
 
     /// #576: the Library heading never runs under the header's buttons. It
@@ -3331,126 +3219,6 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&app.settings).unwrap()).unwrap();
         assert_eq!(restored.library_sort, app.settings.library_sort);
         assert_eq!(restored.sidebar_order, saved);
-        app.backend.shutdown();
-    }
-
-    /// Home's podcast shelf uses the ordinary cards, leaves out audiobooks
-    /// and shows no longer saved, and is not drawn at all when empty.
-    #[test]
-    fn the_home_podcast_shelf_shows_saved_podcasts_only() {
-        let (ctx, mut app) = accessible_app("home-podcasts");
-        let view = crate::ui::home::show;
-        view_frame(&ctx, &mut app, vec![], view);
-        let painted = view_frame(&ctx, &mut app, vec![], view);
-        let has = |painted: &[(String, egui::Rect)], wanted: &str| {
-            painted.iter().any(|(text, _)| text == wanted)
-        };
-        assert!(has(&painted, "Your podcasts"));
-        assert!(has(&painted, "20 min left • Rework"));
-        assert!(has(&painted, "New • Song Exploder"));
-
-        let rework = app.home.podcasts[0].0.uri.clone();
-        app.audiobook_shows.insert(rework);
-        let exploder = app.home.podcasts[1].0.uri.clone();
-        app.saved.insert(exploder, false);
-        let painted = view_frame(&ctx, &mut app, vec![], view);
-        assert!(!has(&painted, "20 min left • Rework"));
-        assert!(!has(&painted, "New • Song Exploder"));
-        assert!(has(&painted, "43 min left • Darknet Diaries"));
-
-        app.home.podcasts.clear();
-        let painted = view_frame(&ctx, &mut app, vec![], view);
-        assert!(!has(&painted, "Your podcasts"));
-        assert!(has(&painted, "Your top artists"));
-        app.backend.shutdown();
-    }
-
-    /// The Home card's Play continues from the place that card shows, even
-    /// when another loaded copy of the episode, here in saved episodes,
-    /// still holds an older place.
-    #[test]
-    fn a_home_podcast_card_resumes_from_the_place_it_shows() {
-        let (ctx, mut app) = accessible_app("home-podcast-resume");
-        let card = app.home.podcasts[0].1[0].clone();
-        assert_eq!(card.resume_ms(), Some(1_200_000));
-        let mut stale = card.clone();
-        stale.resume_point = Some(ResumePoint {
-            fully_played: false,
-            resume_position_ms: 600_000,
-        });
-        app.library.episodes.items.push(SavedEpisode {
-            episode: stale,
-            ..SavedEpisode::default()
-        });
-        let frame = |ctx: &egui::Context, app: &mut App, events| {
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(1280.0, 2200.0),
-                    )),
-                    events,
-                    ..Default::default()
-                },
-                |ui| crate::ui::home::show(app, ui),
-            );
-            output.textures_delta.clear();
-            output
-        };
-        let painted = view_frame(&ctx, &mut app, vec![], crate::ui::home::show);
-        let left = painted
-            .iter()
-            .find(|(text, _)| text == "20 min left • Rework")
-            .map(|(_, rect)| rect.center())
-            .expect("the started episode's card");
-        frame(&ctx, &mut app, vec![egui::Event::PointerMoved(left)]);
-        let tree = frame(&ctx, &mut app, vec![egui::Event::PointerMoved(left)])
-            .platform_output
-            .accesskit_update
-            .unwrap();
-        let play = tree
-            .nodes
-            .iter()
-            .filter(|(_, node)| node.label() == Some("Play"))
-            .filter_map(|(_, node)| node.bounds())
-            .map(|bounds| {
-                egui::pos2(
-                    ((bounds.x0 + bounds.x1) / 2.0) as f32,
-                    ((bounds.y0 + bounds.y1) / 2.0) as f32,
-                )
-            })
-            // The hovered card's button sits on its cover, just above the text.
-            .filter(|center| center.y < left.y && left.distance(*center) < 250.0)
-            .min_by(|a, b| left.distance(*a).total_cmp(&left.distance(*b)))
-            .expect("the card's Play button on hover");
-        app.actions.clear();
-        frame(
-            &ctx,
-            &mut app,
-            vec![
-                egui::Event::PointerMoved(play),
-                egui::Event::PointerButton {
-                    pos: play,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::NONE,
-                },
-                egui::Event::PointerButton {
-                    pos: play,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-        );
-        assert!(
-            app.actions.iter().any(|action| matches!(
-                action,
-                Action::PlayEpisode { uri, resume_ms: Some(1_200_000) } if *uri == card.uri
-            )),
-            "{:?}",
-            app.actions
-        );
         app.backend.shutdown();
     }
 
@@ -7180,41 +6948,6 @@ mod tests {
         app.backend.shutdown();
     }
 
-    /// Home's shelves wait in card-shaped skeletons, not a spinner row, each
-    /// heard as Loading… (#674).
-    #[test]
-    fn loading_home_shelves_show_card_skeletons() {
-        let (ctx, mut app) = accessible_app("loading-home");
-        app.home.recently_played = Loadable::Loading;
-        app.home.top_artists = Loadable::Loading;
-        app.home.made_for_you = Loadable::Loading;
-        let view = crate::ui::home::show;
-        view_frame(&ctx, &mut app, vec![], view);
-        let painted = view_frame(&ctx, &mut app, vec![], view);
-        assert!(!painted.iter().any(|(text, _)| text == "Loading…"));
-        let mut output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1280.0, 2200.0),
-                )),
-                ..Default::default()
-            },
-            |ui| view(&mut app, ui),
-        );
-        output.textures_delta.clear();
-        let tree = output.platform_output.accesskit_update.unwrap();
-        let skeletons = tree
-            .nodes
-            .iter()
-            .filter(|(_, node)| {
-                node.value() == Some("Loading…") || node.label() == Some("Loading…")
-            })
-            .count();
-        assert_eq!(skeletons, 3, "one per loading shelf");
-        app.backend.shutdown();
-    }
-
     #[test]
     fn failed_collections_keep_known_metadata_above_retry() {
         fn playlist(app: &mut App, ui: &mut egui::Ui) {
@@ -8269,150 +8002,6 @@ mod tests {
                 app.backend.shutdown();
             }
         }
-    }
-
-    #[test]
-    fn home_json_hides_only_the_chosen_recommendation_shelves() {
-        let (ctx, mut app) = accessible_app("home-json-visibility");
-        let view = crate::ui::home::show;
-        for (made_for_you, recommendations) in
-            [(true, true), (false, true), (true, false), (false, false)]
-        {
-            app.settings.home = serde_json::from_str(&format!(
-                r#"{{"made_for_you":{{"visible":{made_for_you}}},"recommendations":{{"visible":{recommendations}}}}}"#
-            )).unwrap();
-            let size = egui::vec2(1280.0, 3200.0);
-            view_frame_sized(&ctx, &mut app, vec![], view, size);
-            let text = view_frame_sized(&ctx, &mut app, vec![], view, size);
-            for (label, expected) in [
-                ("Made for you", made_for_you),
-                ("Your top mixes", made_for_you),
-                ("New releases", true),
-                ("Recommended for you", recommendations),
-                ("Liked Songs", true),
-                ("Recently played", true),
-                ("Your top artists", true),
-                ("Your top songs", true),
-            ] {
-                assert_eq!(
-                    text.iter().any(|(text, _)| text == label),
-                    expected,
-                    "{label}, made_for_you={made_for_you}, recommendations={recommendations}"
-                );
-            }
-        }
-        app.backend.shutdown();
-    }
-
-    /// #907: the New releases page lists the releases' songs, newest
-    /// release first, under a Play button.
-    #[test]
-    fn the_new_releases_page_lists_the_songs_of_the_releases() {
-        let (ctx, mut app) = accessible_app("new-releases-page");
-        let view = crate::ui::new_releases::page;
-        view_frame(&ctx, &mut app, vec![], view);
-        let text = view_frame(&ctx, &mut app, vec![], view);
-        let first = app.home.new_release_tracks.get().unwrap()[0].clone();
-        assert_eq!(
-            first.album.as_ref().map(|album| album.uri.as_str()),
-            app.home
-                .new_releases
-                .get()
-                .unwrap()
-                .first()
-                .map(|album| album.uri.as_str())
-        );
-        for label in ["New releases", first.name.as_str()] {
-            assert!(
-                text.iter().any(|(text, _)| text == label),
-                "{label} missing from {:?}",
-                text.iter().map(|(text, _)| text).collect::<Vec<_>>()
-            );
-        }
-        app.backend.shutdown();
-    }
-
-    #[test]
-    fn home_cards_open_item_menus() {
-        for (section, title, uri, labels) in [
-            (
-                crate::util::greeting(crate::i18n::Locale::English),
-                playlist(1).name,
-                playlist(1).uri,
-                vec!["Edit details", "Delete"],
-            ),
-            (
-                crate::util::greeting(crate::i18n::Locale::English),
-                playlist(0).name,
-                playlist(0).uri,
-                vec!["Remove from Your Library"],
-            ),
-            (
-                "Made for you".into(),
-                playlist(0).name,
-                playlist(0).uri,
-                vec!["Remove from Your Library"],
-            ),
-            (
-                "Recently played".into(),
-                track(5).name,
-                track(5).uri,
-                vec!["Add to queue", "Add to playlist", "Go to song radio"],
-            ),
-            (
-                "Your top artists".into(),
-                artist(1).name,
-                artist(1).uri,
-                vec!["Follow"],
-            ),
-        ] {
-            let (ctx, mut app) = accessible_app(&format!("home-card-{section}-{title}"));
-            check_card_menu(
-                &mut app,
-                &ctx,
-                crate::ui::home::show,
-                &section,
-                &title,
-                &uri,
-                &labels,
-            );
-            app.backend.shutdown();
-        }
-    }
-
-    #[test]
-    fn home_liked_songs_tile_keeps_its_primary_click_only() {
-        let (ctx, mut app) = accessible_app("home-liked-tile");
-        let view = crate::ui::home::show;
-        view_frame(&ctx, &mut app, vec![], view);
-        let text = view_frame(&ctx, &mut app, vec![], view);
-        let pos = text
-            .iter()
-            .find(|(text, _)| text == "Liked Songs")
-            .unwrap()
-            .1
-            .center();
-        app.actions.clear();
-        view_frame(
-            &ctx,
-            &mut app,
-            pointer_click(pos, egui::PointerButton::Secondary),
-            view,
-        );
-        let text = view_frame(&ctx, &mut app, vec![], view);
-        assert!(app.actions.is_empty());
-        assert!(!text.iter().any(|(text, _)| text == "Copy link"));
-        view_frame(
-            &ctx,
-            &mut app,
-            pointer_click(pos, egui::PointerButton::Primary),
-            view,
-        );
-        assert!(matches!(
-            app.actions.as_slice(),
-            [Action::Open(Page::LikedSongs)]
-        ));
-        app.backend.shutdown();
     }
 
     fn frame_events(ctx: &egui::Context, app: &mut App, events: Vec<egui::Event>) {

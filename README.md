@@ -31,7 +31,7 @@ The interface includes complete
 **Playback needs Spotify Premium.** Free accounts can browse and search, but
 cannot play music through Spotifast.
 
-![Spotifast Home with the playlist library, recommendations, queue, and player visible](docs/screenshot.png)
+![Spotifast with the playlist library, queue, and player visible](docs/screenshot.png)
 
 <details>
 <summary><strong>Watch Spotifast in action</strong></summary>
@@ -64,7 +64,7 @@ steps, and ends with choosing the named device in Spotify, with the built-in
 player available as a quiet alternative below the card. If Soloist stops later,
 a banner over the app says so while Spotifast restarts it, and offers **Try
 again** if that does not work. **Settings → Spotify Soloist → Spotify access**
-connects the separate Spotify session for Made for you, listening activity and
+connects the separate Spotify session for listening activity and
 Spotify lyrics without changing players.
 
 ## Your music, on your desktop
@@ -191,7 +191,15 @@ folded into one follow-up.
 Connect pushes are ignored when this computer is the active device both
 before and after. A seek on another device triggers a refresh; the position
 updates Spotify sends as a song plays on cause no requests. Regular polling
-remains the fallback.
+remains the fallback. Idle checks run every 45 seconds while the window is
+visible and every two minutes while hidden with no known remote playback.
+Open the device picker and choose **Refresh playback** for an immediate
+check, or **Refresh devices** to update the device list.
+
+Home is a local starting page. Use **Search** to find music or open
+a playlist from the library sidebar. Home adds no background shelf requests.
+Normal logs include Web API attempts, per-endpoint counts, and Spotify's
+retry times. See [Troubleshooting](https://spotifast.rocks/troubleshooting/#rate-limits).
 
 ## Sonos playback
 
