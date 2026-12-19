@@ -140,8 +140,8 @@ browser approval. Upgrading to protected storage does not itself require
 signing in again.
 
 Each personal app has its own Development Mode quota; a shared grant shares
-its app's quota with everyone still signed in through it. Playback state is
-checked every 15
+its app's quota with everyone still signed in through it. With Remote playback
+on, playback state is checked every 15
 seconds, every 20 while this computer's player is active, every 30 while the
 window cannot be seen and nothing plays, every 4 while the window is visible
 for ten seconds after a command or a switch to another device, once more
@@ -250,7 +250,7 @@ song whose audio does not arrive is skipped as before.
 - Downloaded audio and artwork, in the cache directory, within the budget
   you set.
 - The first time MilkDrop opens with an empty preset folder, in its own
-  window, in a mini player skin's visualizer, or behind full screen lyrics,
+  window or behind full screen lyrics,
   the two projectM preset packs are downloaded from GitHub (about 26 MB) and
   stored in the config directory.
 - On Windows and macOS, desktop media controls load the cover themselves and
@@ -473,6 +473,9 @@ Install your desktop's file chooser portal or Zenity if no picker opens.
 
 ## Receivers on the local network
 
+Spotifast searches for other receivers when **Remote playback** is on and the
+device picker is opened or refreshed. The setting is off by default.
+
 Spotify's device list only shows signed-in receivers. A new librespot or
 spotifyd receiver is therefore invisible to the Web API.
 
@@ -667,7 +670,11 @@ before Spotifast reports the refusal; the next song's key is not prefetched
 during a wait.
 
 Spotify also pushes the Connect cluster to the session over its existing
-Dealer connection whenever playback changes anywhere. Spotifast reads the
+Dealer connection whenever playback changes anywhere. With **Remote playback**
+off, Spotifast skips account playback polling for the built-in player and
+ignores changes from other devices. Soloist still uses the device list to
+verify the local Soloist process, and Spotifast uses playback state only from
+that verified device. With **Remote playback** on, Spotifast reads the
 active device, collection, song and its position, play or pause, shuffle,
 repeat and the active device's volume from each push. A new volume alone is shown straight from the push,
 so a volume turned on the speaker itself follows as Spotify reports it and

@@ -1,5 +1,5 @@
 //! Finished MilkDrop frames, shared between the child that draws them and the
-//! app that shows them inside a skin.
+//! app that shows them behind the lyrics.
 //!
 //! A memory-mapped file holds a small header and three slots. The child writes
 //! each frame into the slot after the one published last, then publishes it;

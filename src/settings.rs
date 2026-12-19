@@ -101,27 +101,6 @@ impl PlayerBarVis {
     }
 }
 
-/// Mini-player visualizer mode.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum VisMode {
-    #[default]
-    Bars,
-    Scope,
-    Off,
-}
-
-impl VisMode {
-    /// Next mode in the display's click cycle.
-    pub fn next(self) -> Self {
-        match self {
-            Self::Bars => Self::Scope,
-            Self::Scope => Self::Off,
-            Self::Off => Self::Bars,
-        }
-    }
-}
-
 /// The interface language: the operating system's, or one chosen in Settings.
 ///
 /// Stored as `"system"` or a locale tag such as `"es"` or `"pt-BR"`. A file
@@ -394,31 +373,11 @@ pub struct Settings {
     pub library_by_you: bool,
     /// Interface zoom, egui's zoom factor; Ctrl+plus/minus changes it.
     pub zoom: f32,
-    /// The Winamp window is open.
-    pub winamp_window: bool,
-    /// Windows and X11: keep a taskbar button while the Winamp window is visible.
-    pub winamp_show_taskbar: bool,
+    /// Follow and control playback on other Spotify Connect devices.
+    pub remote_playback: bool,
     /// Windows and Linux: draw Spotifast's own title bar and window buttons
     /// instead of the desktop frame.
     pub custom_titlebar: bool,
-    /// Skin file or folder name. `None` selects the built-in skin.
-    pub skin: Option<String>,
-    /// Pick a different skin each time the mini player opens; `skin` holds
-    /// the one picked.
-    pub random_skin: bool,
-    /// Screen pixels per skin pixel; `None` picks double size for the
-    /// display.
-    pub skin_scale: Option<u8>,
-    /// The Winamp window stays above other windows.
-    pub winamp_on_top: bool,
-    /// The mini player's visualiser: bars, scope, or off.
-    pub vis: VisMode,
-    /// The playlist window is open under the mini player.
-    pub playlist_open: bool,
-    /// How tall the playlist window is, in skin pixels.
-    pub playlist_height: u32,
-    /// The equalizer window is open under the mini player.
-    pub eq_open: bool,
     /// The equalizer shapes local playback.
     pub eq_on: bool,
     /// The preamp, in decibels, never above zero.
@@ -431,13 +390,7 @@ pub struct Settings {
     pub balance: f32,
     /// Play both channels the same.
     pub mono: bool,
-    /// The playlist window is rolled up to its title bar.
-    pub playlist_shaded: bool,
-    /// The equalizer window is rolled up to its title bar.
-    pub eq_shaded: bool,
-    /// The main window is rolled up to its title bar.
-    pub winamp_shaded: bool,
-    /// The MilkDrop window is open (its own window, not part of the skin).
+    /// The standalone MilkDrop window is open.
     pub milkdrop_open: bool,
     /// How long each preset plays before the next, in seconds.
     pub milkdrop_seconds: u32,
@@ -450,8 +403,6 @@ pub struct Settings {
     pub milkdrop_scale: u32,
     /// The MilkDrop window fills the screen.
     pub milkdrop_fullscreen: bool,
-    /// The MilkDrop panel's height in the mini player, in skin pixels.
-    pub milkdrop_panel_height: u32,
     /// MilkDrop rather than the cover's art behind full screen lyrics.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lyrics_milkdrop: bool,
@@ -557,35 +508,20 @@ impl Default for Settings {
             library_sort: std::collections::BTreeMap::new(),
             library_by_you: false,
             zoom: 1.0,
-            winamp_window: false,
-            winamp_show_taskbar: true,
+            remote_playback: false,
             custom_titlebar: false,
-            // New installs open the mini player in our own wide skin; a file
-            // that says null keeps the classic one it chose.
-            skin: Some(crate::skin::WIDE.into()),
-            random_skin: false,
-            skin_scale: None,
-            winamp_on_top: false,
-            vis: VisMode::default(),
-            playlist_open: false,
-            playlist_height: 174,
-            eq_open: false,
             eq_on: false,
             eq_preamp_db: 0.0,
             eq_bands_db: [0.0; 10],
             eq_user_presets: Vec::new(),
             balance: 0.0,
             mono: false,
-            playlist_shaded: false,
-            eq_shaded: false,
-            winamp_shaded: false,
             milkdrop_open: false,
             milkdrop_seconds: crate::milkdrop::DEFAULT_SECONDS,
             milkdrop_fps: crate::milkdrop::DEFAULT_FPS,
             milkdrop_screen_hz: 0,
             milkdrop_scale: 1,
             milkdrop_fullscreen: false,
-            milkdrop_panel_height: 232,
             lyrics_milkdrop: false,
             milkdrop_size: crate::milkdrop::DEFAULT_SIZE,
             proxy_mode: ProxyMode::System,
@@ -1373,51 +1309,24 @@ mod tests {
     }
 
     #[test]
-    fn older_settings_keep_the_winamp_window_closed_and_get_our_wide_skin() {
-        let settings: Settings = serde_json::from_str(r#"{"zoom": 1.2}"#).unwrap();
-        assert!(!settings.winamp_window);
-        assert!(settings.winamp_show_taskbar);
-        assert_eq!(settings.skin.as_deref(), Some(crate::skin::WIDE));
-        let chose_classic: Settings = serde_json::from_str(r#"{"skin": null}"#).unwrap();
-        assert_eq!(
-            chose_classic.skin, None,
-            "a saved choice of the classic skin stays"
-        );
-        assert_eq!(settings.skin_scale, None);
-        assert!(!settings.winamp_on_top);
-        assert_eq!(settings.vis, super::VisMode::Bars);
-        assert!(!settings.playlist_open);
-        assert_eq!(settings.playlist_height, 174);
-        assert!(!settings.eq_on);
-        assert_eq!(settings.eq_bands_db, [0.0; 10]);
-        assert_eq!(settings.balance, 0.0);
-        assert!(!settings.mono);
-        assert!(!settings.playlist_shaded);
-        assert!(!settings.eq_shaded);
-        assert!(!settings.winamp_shaded);
-    }
-
-    #[test]
-    fn the_visualiser_cycles_bars_scope_off() {
-        use super::VisMode;
-        assert_eq!(VisMode::Bars.next(), VisMode::Scope);
-        assert_eq!(VisMode::Scope.next(), VisMode::Off);
-        assert_eq!(VisMode::Off.next(), VisMode::Bars);
-        let settings: Settings = serde_json::from_str(r#"{"vis": "scope"}"#).unwrap();
-        assert_eq!(settings.vis, VisMode::Scope);
-    }
-
-    #[test]
-    fn a_chosen_skin_round_trips() {
+    fn existing_settings_use_local_playback_by_default() {
+        let settings: Settings = serde_json::from_str(
+            r#"{"winamp_window":true,"skin":"Old.wsz","eq_on":true,"milkdrop_open":true}"#,
+        )
+        .unwrap();
+        assert!(!settings.remote_playback);
+        assert!(settings.eq_on && settings.milkdrop_open);
         let settings = Settings {
-            winamp_window: true,
-            skin: Some("Zaxon.wsz".into()),
-            skin_scale: Some(3),
-            ..Settings::default()
+            remote_playback: true,
+            ..settings
         };
-        let json = serde_json::to_string(&settings).unwrap();
-        let restored: Settings = serde_json::from_str(&json).unwrap();
-        assert_eq!(restored, settings);
+        let saved = serde_json::to_string(&settings).unwrap();
+        assert!(!saved.contains("winamp_window"));
+        assert!(
+            serde_json::from_str::<Settings>(&saved)
+                .unwrap()
+                .remote_playback
+        );
     }
 
     #[test]
@@ -1555,13 +1464,6 @@ mod tests {
         assert_eq!(PlayerBarVis::Off.next(), PlayerBarVis::Spectrum);
         assert_eq!(PlayerBarVis::Spectrum.next(), PlayerBarVis::Waveform);
         assert_eq!(PlayerBarVis::Waveform.next(), PlayerBarVis::Off);
-    }
-
-    #[test]
-    fn older_settings_keep_the_chosen_skin() {
-        let settings: Settings = serde_json::from_str(r#"{"skin":"A.wsz"}"#).unwrap();
-        assert!(!settings.random_skin);
-        assert_eq!(settings.skin.as_deref(), Some("A.wsz"));
     }
 
     #[test]
@@ -1920,8 +1822,6 @@ pub struct SessionState {
     pub queue_open: Option<bool>,
     /// Which tab the queue panel showed: `queue` or `recents`.
     pub queue_tab: Option<String>,
-    /// Last outer position of the Winamp window.
-    pub winamp_pos: Option<[f32; 2]>,
     /// Last outer position of the MilkDrop window.
     pub milkdrop_pos: Option<[f32; 2]>,
     /// The window mode fullscreen lyrics left, when the app closed while
@@ -2043,7 +1943,6 @@ mod session_tests {
         assert_eq!(state.window_size, Some([1100.0, 700.0]));
         assert_eq!(state.window_pos, Some([100.0, 150.0]));
         assert!(!state.window_maximized);
-        assert_eq!(state.winamp_pos, Some([300.0, 200.0]));
     }
 
     #[test]

@@ -1,5 +1,7 @@
 ---
-redirect_from: /using-fastpotify/
+redirect_from:
+  - /using-fastpotify/
+  - /winamp/
 title: Everyday Use
 description: Play music, arrange playlists, find lyrics, and make Spotifast your own.
 nav_order: 3
@@ -267,7 +269,6 @@ yield to the focused control.
 
 This is the first part of screen-reader support. Windows testing with NVDA
 remains tracked in [#262](https://github.com/crmne/spotifast/issues/262).
-Winamp skins do not yet have equivalent accessibility coverage.
 
 ## Keyboard shortcuts
 
@@ -296,7 +297,6 @@ Winamp skins do not yet have equivalent accessibility coverage.
 | `Ctrl+X` | Copy the selected songs' links and remove the songs from your playlist |
 | `Shift+Q` | Add the selected songs to the queue, or show the queue if none are selected |
 | `Shift+N` | Play the selected songs next, on this computer |
-| `Ctrl+M` | Mini player |
 | `Ctrl+Shift+K` | MilkDrop |
 | `Ctrl+,` | Settings |
 | `Ctrl+/` or `?` | All shortcuts |
@@ -341,7 +341,7 @@ state, title, artists, album, position_ms, duration_ms, volume, shuffle,
 repeat, art_url, saved, and device. `saved` is `yes`, `no`, or `unknown` while
 loading. New fields are appended to keep older scripts working.
 
-`devices` lists Spotify Connect devices with the ID first and the active one
+`devices` lists Spotify Connect devices when **Remote playback** is on, with the ID first and the active one
 marked with `*`. `--raw` prints JSON. The command refreshes the device list,
 so the first call after startup may be empty. Run it again if needed.
 
@@ -478,7 +478,7 @@ they take the accent colour. It follows the equalizer, not the volume, and moves
 song plays on this computer. It is off by default. Clicking the player
 bar's empty space switches it, as Winamp's visualizer did: off, then
 Spectrum, then Waveform, then off again. **Frame rate** in **Settings >
-Appearance** sets how often it and the mini player's analyser draw: 30, 60
+Appearance** sets how often it draws: 30, 60
 (the default), the rate of the screen showing the window, or Uncapped,
 which follows the display. They draw at half that rate while Spotifast's
 window is out of focus, at most 30 frames a second while the system saves
@@ -534,21 +534,9 @@ and raises Spotifast. Use **Show or hide Spotifast** in the tray menu to hide
 it again.
 
 Closing to the tray removes the window and its preview. Reopening the main
-window or switching to the Winamp window creates its controls again. Media
+window creates its controls again. Media
 keys and the system's now-playing controls continue working while the window
 is closed.
-
-For the Winamp mini player, turn off **Show in taskbar** under
-**Settings > Mini player**, or **Show in taskbar** in its options menu.
-The choice survives restarts. The mini player stays visible; the tray icon,
-**Ctrl+M**, the skin logo, and launching Spotifast again remain ways to reach
-the app. Returning to the main window always restores its taskbar button.
-Changing the option while the mini player is open replaces that window while
-playback continues. This setting is available on Windows and in Linux X11
-sessions, where it hides the mini player from panels and task switchers that
-follow the window manager's skip-taskbar state. Wayland has no standard way
-for an app to leave the taskbar, so the option is not offered there; use your
-desktop's window rules instead. It does not change the macOS Dock.
 
 A window saved on a display that is no longer connected opens on the
 primary display instead: on Windows and X11 it moves to the middle of the
@@ -562,8 +550,7 @@ position left on an unplugged display.
 Click Spotifast's menu-bar icon to open its menu. From there you can show or
 hide the window, control playback, or quit Spotifast. The menu opens from
 either a primary or secondary click, as other macOS menu-bar items do.
-It stays available with the main window open, with the Winamp mini player,
-and after closing the window to the menu bar.
+It stays available with the window open and after closing it to the menu bar.
 
 Spotifast also shows its Dock icon when run directly through Cargo, without
 an installed app bundle.
@@ -588,16 +575,6 @@ Finder or Launchpad also brings the window back. Turn the setting on to put
 Spotifast back in the Dock. The choice survives restarts, and Spotifast
 starts without the Dock icon; the Dock may show it for a moment as the app
 launches. This option is only on macOS.
-
-## Keeping the mini player above other windows
-
-**Always on top** works on Windows, macOS and X11. On Wayland the app's
-controls are unavailable, because your desktop manages which windows stay above
-others.
-Use your desktop's window rule or shortcut instead. In KDE Plasma, configure
-**Keep Window Above Others** under **Settings > Keyboard > Shortcuts >
-Window Management**. Your saved preference remains available when you use
-Spotifast on Windows, macOS, or X11 again.
 
 Since 0.8.0, the top bar reserves room for the device and update
 badges beside Search. In narrow windows those badges show only their icons.
@@ -662,10 +639,27 @@ If a song shows up as playing but nothing plays, and a banner says Spotify
 won't let this computer play this song right now, see
 [Spotify refused the audio key](/troubleshooting/#audio-key).
 
+## Remote playback
+
+Search Settings for **Remote playback** to turn it on. It is off by default,
+so Spotifast plays through this computer's player without following the song,
+queue, or controls from another device. Your phone can keep playing on its
+own. Turning the setting on restores the Spotify Connect device picker.
+Turning it off while following another device leaves that device playing.
+The built-in player can still accept a transfer you start in another Spotify app.
+
+## Equalizer
+
+Use **Settings > Equalizer** to shape local playback with ten frequency bands
+and a preamp. Choose a built-in preset or save your own. On supported Soloist
+audio routes, the equalizer and visualizers use this computer's captured
+playback.
+
 ## Choosing the audio output
 
-**Audio output**, at the bottom of the device picker, chooses where music
-played on this computer goes: the system's default output, or a sound card,
+The speaker button opens **Audio output** with Remote playback off. With
+Remote playback on, **Audio output** is at the bottom of the device picker.
+Choose where music played on this computer goes: the system's default output, or a sound card,
 headset, HDMI output, or virtual device such as VoiceMeeter. Click it to list
 this computer's outputs, then pick one; local playback restarts on it at the
 same place in the song. **System default** follows the system again, and moves
@@ -715,8 +709,8 @@ depends on the desktop honouring the request; GNOME and KDE do.
 
 ## Google Cast playback
 
-Google Cast speakers and speaker groups appear in the device picker. Enable
-local playback first, then select the speaker. Since 0.13.1, Spotifast first
+With **Remote playback** on, Google Cast speakers and speaker groups appear
+in the device picker. Enable local playback, then select the speaker. Since 0.13.1, Spotifast first
 checks that the speaker is a genuine Google Cast device, as Chrome does (0.13.0
 did not), then starts Spotify on
 it, and the speaker plays like any other Spotify Connect device. A device that

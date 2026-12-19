@@ -5359,8 +5359,14 @@ mod tests {
     /// key is held, and does nothing without a pick (#1110).
     #[test]
     fn shift_q_queues_the_picked_songs() {
-        // #given
+        // #given this computer is playing
         let mut table = KeyboardTable::new();
+        table.app.local_ready = true;
+        table.app.local.playback = crate::player::Playback::Playing;
+        table.app.local.track = Some(crate::player::LocalTrack {
+            uri: "spotify:track:playing".into(),
+            ..Default::default()
+        });
         let shift_q = |pressed| egui::Event::Key {
             key: egui::Key::Q,
             physical_key: None,

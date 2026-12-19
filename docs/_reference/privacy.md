@@ -62,7 +62,7 @@ Spotifast connects only to the services below.
 - **Your local network.** Spotifast looks for Spotify Connect speakers over
   mDNS and talks to the ones you choose.
 
-Links you open from the app, such as the Winamp Skin Museum or this website,
+Links you open from the app, such as this website,
 open in your browser.
 
 ## This website

@@ -14,7 +14,6 @@ pub(super) const fn platform_shortcut<'a>(ctrl: &'a str, cmd: &'a str) -> &'a st
 
 pub(super) const SIDEBAR_SHORTCUT: &str = platform_shortcut("Ctrl+B", "Cmd+B");
 pub(super) const QUIT_SHORTCUT: &str = platform_shortcut("Ctrl+Q", "Cmd+Q");
-pub(super) const WINAMP_SHORTCUT: &str = platform_shortcut("Ctrl+M", "Cmd+Shift+M");
 pub(super) const MILKDROP_SHORTCUT: &str = platform_shortcut("Ctrl+Shift+K", "Cmd+Shift+K");
 
 pub fn handle(app: &mut App, ctx: &egui::Context) {
@@ -78,25 +77,13 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         key(Modifiers::COMMAND, Key::Comma, Action::Open(Page::Settings));
         key(Modifiers::COMMAND, Key::Q, Action::Quit);
         // The platform's close key. macOS only closes a window from its
-        // menu, which winit does not install, and the mini player has no
-        // title bar for the system to close it by.
+        // menu, which winit does not install.
         key(Modifiers::COMMAND, Key::W, Action::CloseWindow);
         key(Modifiers::COMMAND, Key::L, Action::Open(Page::LikedSongs));
-        // Cmd+M minimises on macOS.
-        if cfg!(target_os = "macos") {
-            key(
-                Modifiers::COMMAND | Modifiers::SHIFT,
-                Key::M,
-                Action::ToggleWinampWindow,
-            );
-        } else {
-            key(Modifiers::COMMAND, Key::M, Action::ToggleWinampWindow);
-        }
-        // Winamp's key for starting and stopping the visualisation plug-in.
         key(
             Modifiers::COMMAND | Modifiers::SHIFT,
             Key::K,
-            Action::ToggleWinampMilkdrop,
+            Action::ToggleMilkdrop,
         );
         key(
             Modifiers::COMMAND,
@@ -141,11 +128,7 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
             key(
                 Modifiers::NONE,
                 Key::F,
-                if app.milkdrop_framed() {
-                    Action::MilkdropFullscreen
-                } else {
-                    Action::SetLyricsFullscreen(app.lyrics_fullscreen.is_none())
-                },
+                Action::SetLyricsFullscreen(app.lyrics_fullscreen.is_none()),
             );
             #[cfg(feature = "milkdrop")]
             if app.lyrics_fullscreen.is_some() {
@@ -368,11 +351,7 @@ pub fn shortcuts(locale: Locale) -> Vec<(Cow<'static, str>, Cow<'static, str>)> 
             keys(platform_shortcut("Ctrl+Shift+B", "Cmd+Shift+B")),
             gettext(locale, "Go to the playing album"),
         ),
-        (keys(WINAMP_SHORTCUT), gettext(locale, "Mini player")),
-        (
-            keys(MILKDROP_SHORTCUT),
-            gettext(locale, "MilkDrop, under the mini player"),
-        ),
+        (keys(MILKDROP_SHORTCUT), gettext(locale, "MilkDrop window")),
         (
             // Translators: Keep the key name F. Translate "or" and "double-click".
             gettext(locale, "F  or  double-click"),
@@ -621,17 +600,12 @@ mod tests {
     #[test]
     fn shortcut_constants_name_the_platform_modifier() {
         let expected = if cfg!(target_os = "macos") {
-            ["Cmd+B", "Cmd+Q", "Cmd+Shift+M", "Cmd+Shift+K"]
+            ["Cmd+B", "Cmd+Q", "Cmd+Shift+K"]
         } else {
-            ["Ctrl+B", "Ctrl+Q", "Ctrl+M", "Ctrl+Shift+K"]
+            ["Ctrl+B", "Ctrl+Q", "Ctrl+Shift+K"]
         };
         assert_eq!(
-            [
-                SIDEBAR_SHORTCUT,
-                QUIT_SHORTCUT,
-                WINAMP_SHORTCUT,
-                MILKDROP_SHORTCUT,
-            ],
+            [SIDEBAR_SHORTCUT, QUIT_SHORTCUT, MILKDROP_SHORTCUT,],
             expected
         );
     }
@@ -645,22 +619,6 @@ mod tests {
         };
         for (keys, _) in shortcuts(Locale::English) {
             assert!(!keys.contains(other), "wrong modifier in {keys}");
-        }
-    }
-
-    #[test]
-    fn shortcut_dialog_names_platform_reserved_alternatives() {
-        let label = |description: &str| {
-            shortcuts(Locale::English)
-                .into_iter()
-                .find(|(_, candidate)| candidate == description)
-                .map(|(keys, _)| keys)
-                .unwrap()
-        };
-        if cfg!(target_os = "macos") {
-            assert_eq!(label("Mini player"), "Cmd+Shift+M");
-        } else {
-            assert_eq!(label("Mini player"), "Ctrl+M");
         }
     }
 

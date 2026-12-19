@@ -66,8 +66,8 @@ uses Spotify's playback implementation, so it may avoid the refused-key
 problem with the built-in player. This does not fix Spotify's key refusals
 for librespot. Spotify Premium and a supported platform are required.
 
-You can also play the music on another Spotify device and keep using Spotifast as the
-remote. **Play on another device** in the banner opens the device picker, the
+With **Remote playback** on in Settings, you can play on another Spotify
+device and control it from Spotifast. **Play on another device** in the banner opens the device picker, the
 same one as the devices button in the player bar. Pick your phone, a speaker,
 or a computer with the official Spotify app open. The music plays there, and
 you still choose songs, skip and change the volume from Spotifast. Those

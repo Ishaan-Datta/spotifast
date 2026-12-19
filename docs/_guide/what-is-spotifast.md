@@ -29,7 +29,8 @@ cannot play music through Spotifast on this computer or another device.
   no added gaps between songs and supports up to 320 kbps. Optional settings
   keep songs at a similar loudness and reduce repeat downloads by keeping
   recently played audio.
-- **Controls other devices.** Move playback to a speaker, a phone, or
+- **Controls other devices.** Turn on **Remote playback** in Settings to move
+  playback to a speaker, a phone, or
   another computer from the device picker, and keep controlling it: play,
   pause, skip, seek, shuffle, repeat, volume. The picker expands upward to
   show several devices at once, fitting the window; longer lists scroll.

@@ -122,9 +122,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 }
 
 /// Draws the chosen spectrum or waveform of the song playing on this
-/// computer across `rect`, in colours drawn from the cover. It reads the
-/// same post-equalizer, pre-volume sound as the mini player's visualizer,
-/// so the volume never moves it. Returns whether it is still moving.
+/// computer across `rect`, in colours drawn from the cover. It reads
+/// the post-equalizer, pre-volume signal. Returns whether it is still moving.
 fn visualizer(app: &mut App, ui: &egui::Ui, rect: Rect, now: Option<&NowPlaying>) -> bool {
     use crate::settings::PlayerBarVis;
     use crate::vis;
@@ -143,8 +142,7 @@ fn visualizer(app: &mut App, ui: &egui::Ui, rect: Rect, now: Option<&NowPlaying>
                 return false;
             }
             let samples = if sounding {
-                app.winamp
-                    .tap
+                app.audio_tap
                     .window(vis::WIDE_SAMPLES, app.visualizer_lag())
             } else {
                 Vec::new()
@@ -163,8 +161,7 @@ fn visualizer(app: &mut App, ui: &egui::Ui, rect: Rect, now: Option<&NowPlaying>
             // Winamp's scope with a column every eight points or so.
             let count = (rect.width() / 8.0).clamp(75.0, 320.0) as usize;
             let samples = app
-                .winamp
-                .tap
+                .audio_tap
                 .window(count * vis::SCOPE_STEP, app.visualizer_lag());
             waveform(
                 &painter,
@@ -1057,32 +1054,38 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_
         ));
     }
     ui.add_space(4.0);
-    let remote = now.is_some_and(|now| !now.local) && !app.targets_own_soloist();
-    // Playing elsewhere, the button shows that device's own icon.
-    let icon = now
-        .filter(|_| remote)
-        .and_then(|now| now.device_kind.as_deref())
-        .map_or(Icon::Speaker, super::devices::device_icon);
-    let devices = theme::icon_button(
-        ui,
-        icon,
-        18.0,
-        if remote {
-            palette.accent
-        } else {
-            palette.secondary
-        },
-        palette.text,
-        &gettext(app.locale, "Connect to a device"),
-    );
-    ui.ctx().data_mut(|data| {
-        data.insert_temp(
-            egui::Id::unique(super::devices::BUTTON_RECT_ID),
-            devices.rect,
-        )
-    });
-    if devices.clicked() {
-        app.actions.push(Action::ToggleDevicesPopup);
+    if app.settings.remote_playback || !app.settings.soloist_enabled || app.local.is_active() {
+        let remote = now.is_some_and(|now| !now.local) && !app.targets_own_soloist();
+        // Playing elsewhere, the button shows that device's own icon.
+        let icon = now
+            .filter(|_| remote)
+            .and_then(|now| now.device_kind.as_deref())
+            .map_or(Icon::Speaker, super::devices::device_icon);
+        let devices = theme::icon_button(
+            ui,
+            icon,
+            18.0,
+            if remote {
+                palette.accent
+            } else {
+                palette.secondary
+            },
+            palette.text,
+            &if app.settings.remote_playback {
+                gettext(app.locale, "Connect to a device")
+            } else {
+                gettext(app.locale, "Audio output")
+            },
+        );
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique(super::devices::BUTTON_RECT_ID),
+                devices.rect,
+            )
+        });
+        if devices.clicked() {
+            app.actions.push(Action::ToggleDevicesPopup);
+        }
     }
     let queue_open = app.show_queue_panel || matches!(app.page(), Page::Queue);
     let queue_button = theme::icon_button(

@@ -1,11 +1,4 @@
-//! The zip reader behind `.wsz` skin files.
-//!
-//! A skin is a small archive of stored or deflated entries and nothing more.
-//! The `zip` crate would be a new dependency for that narrow use, while
-//! flate2 is already compiled for reqwest's gzip support, so inflating here
-//! costs nothing new. The reader takes the sizes from the central directory,
-//! which is also where streamed archives (the ones with data descriptors)
-//! keep the real numbers.
+//! ZIP archives used by MilkDrop preset packs.
 
 use std::io::Read;
 
@@ -19,8 +12,7 @@ const MAX_COMMENT_LEN: usize = 65_535;
 const STORED: u16 = 0;
 const DEFLATED: u16 = 8;
 const ENCRYPTED: u16 = 1;
-/// The most an entry may inflate to. Skin bitmaps run to a few hundred
-/// kilobytes; this stops a crafted archive from claiming gigabytes.
+/// Limit the memory used when extracting a single entry.
 const ENTRY_LIMIT: usize = 64 << 20;
 
 #[derive(Debug, Error)]
@@ -33,7 +25,7 @@ pub enum ZipError {
     Unsupported(String),
     #[error("{0} is encrypted")]
     Encrypted(String),
-    #[error("{0} is too large to be part of a skin")]
+    #[error("{0} is too large to extract")]
     TooLarge(String),
     #[error("{0} could not be inflated: {1}")]
     Inflate(String, std::io::Error),
@@ -67,13 +59,6 @@ fn find_local_header(data: &[u8], name: &str) -> Option<usize> {
 }
 
 impl Entry {
-    /// The final path component in lower case, which is how skin files are
-    /// looked up: Winamp ran on a case-insensitive file system, and skins
-    /// often nest everything in a folder.
-    pub fn file_name(&self) -> String {
-        self.base_name().to_ascii_lowercase()
-    }
-
     /// The final path component as stored, for files whose names are
     /// worth keeping as they are.
     pub fn base_name(&self) -> &str {
@@ -162,47 +147,6 @@ impl<'a> Archive<'a> {
     }
 }
 
-/// The lower-case file names in the archive at `path`, read from its central
-/// directory alone: the end of the file, not every entry's bytes, so a
-/// listing of the skins folder stays cheap.
-pub fn file_names(path: &std::path::Path) -> Result<Vec<String>, ZipError> {
-    use std::io::{Read, Seek, SeekFrom};
-    let unreadable = |_| ZipError::NotAnArchive;
-    let mut file = std::fs::File::open(path).map_err(unreadable)?;
-    let length = file.metadata().map_err(unreadable)?.len();
-    let tail_start = length.saturating_sub((END_RECORD_LEN + MAX_COMMENT_LEN) as u64);
-    file.seek(SeekFrom::Start(tail_start)).map_err(unreadable)?;
-    let mut tail = Vec::new();
-    file.read_to_end(&mut tail).map_err(unreadable)?;
-    let end = find_end_record(&tail).ok_or(ZipError::NotAnArchive)?;
-    let count = usize::from(u16_at(&tail, end + 10)?);
-    let size = u64::from(u32_at(&tail, end + 12)?);
-    let offset = u64::from(u32_at(&tail, end + 16)?);
-    if offset.checked_add(size).is_none_or(|stop| stop > length) || size > ENTRY_LIMIT as u64 {
-        return Err(ZipError::Truncated);
-    }
-    file.seek(SeekFrom::Start(offset)).map_err(unreadable)?;
-    let mut directory = vec![0; size as usize];
-    file.read_exact(&mut directory).map_err(unreadable)?;
-    let mut names = Vec::with_capacity(count);
-    let mut cursor = 0;
-    for _ in 0..count {
-        if u32_at(&directory, cursor)? != CENTRAL_HEADER {
-            return Err(ZipError::NotAnArchive);
-        }
-        let name_len = usize::from(u16_at(&directory, cursor + 28)?);
-        let extra_len = usize::from(u16_at(&directory, cursor + 30)?);
-        let comment_len = usize::from(u16_at(&directory, cursor + 32)?);
-        let name = String::from_utf8_lossy(slice(&directory, cursor + 46, name_len)?);
-        if !name.ends_with(['/', '\\']) {
-            let base = name.rsplit(['/', '\\']).next().unwrap_or("");
-            names.push(base.to_ascii_lowercase());
-        }
-        cursor += 46 + name_len + extra_len + comment_len;
-    }
-    Ok(names)
-}
-
 /// The end-of-central-directory record sits at the very end, behind an
 /// optional comment, so it is found by scanning backwards.
 fn find_end_record(data: &[u8]) -> Option<usize> {
@@ -232,12 +176,12 @@ fn u32_at(data: &[u8], at: usize) -> Result<u32, ZipError> {
     Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
 }
 
-/// The DOS date every entry is stamped with: 1980-01-01, the epoch of the
-/// format, since a skin's files carry no meaningful time.
+/// The DOS date used for test entries: 1980-01-01.
+#[cfg(test)]
 const EPOCH_DATE: u16 = (1 << 5) | 1;
 
-/// Writes an archive: one entry per `(name, bytes, deflate)`. The built-in
-/// skin is packed with this, and tests use it to make skins to read back.
+/// Writes an archive for testing, with one entry per `(name, bytes, deflate)`.
+#[cfg(test)]
 pub fn write(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
     use std::io::Write;
 
@@ -310,8 +254,8 @@ mod tests {
             ("Skin/main.bmp", &bitmap, true),
         ]);
         let parsed = Archive::parse(&archive).unwrap();
-        let names: Vec<String> = parsed.entries().iter().map(Entry::file_name).collect();
-        assert_eq!(names, ["pledit.txt", "main.bmp"]);
+        let names: Vec<&str> = parsed.entries().iter().map(Entry::base_name).collect();
+        assert_eq!(names, ["PLEDIT.TXT", "main.bmp"]);
         assert_eq!(parsed.read(&parsed.entries()[0]).unwrap(), text);
         assert_eq!(parsed.read(&parsed.entries()[1]).unwrap(), bitmap);
     }
@@ -404,7 +348,7 @@ mod tests {
             header_offset: 0,
         };
         assert!(entry("Skin/").is_dir());
-        assert_eq!(entry("Skin\\MAIN.BMP").file_name(), "main.bmp");
-        assert_eq!(entry("Nested/Deeper/Text.bmp").file_name(), "text.bmp");
+        assert_eq!(entry("Skin\\MAIN.BMP").base_name(), "MAIN.BMP");
+        assert_eq!(entry("Nested/Deeper/Text.bmp").base_name(), "Text.bmp");
     }
 }

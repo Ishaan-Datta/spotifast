@@ -1,11 +1,9 @@
-//! MilkDrop inside the app's own windows: a skin's visualisation pane, or the
-//! Winamp frame around it.
+//! MilkDrop behind full screen lyrics.
 //!
 //! `Stream` keeps a windowless child running while something shows its
 //! picture, and turns the newest frame it published into a texture. The UI
 //! thread only ever looks at shared memory and asks nothing of the child, so
-//! a child that hangs or dies costs the bars their pane back and nothing
-//! else. Starting one (which writes files and forks) and reaping one happen
+//! a child that hangs or dies leaves the lyrics view responsive. Starting one (which writes files and forks) and reaping one happen
 //! on threads of their own.
 
 use std::io;
@@ -218,8 +216,7 @@ impl Stream {
         self.glow
     }
 
-    /// Moves the preset on or back, if a frame is on show; `false` if not,
-    /// which leaves the skin's command to the bars.
+    /// Move to another preset when a frame is visible.
     pub fn step(&self, by: i32) -> bool {
         match &self.phase {
             Phase::Running(running) if running.framed.is_some() => {
@@ -290,7 +287,7 @@ impl Stream {
                     self.retry = Some(now + NO_PRESETS_WAIT);
                 }
                 Ok(Err(Refused::Failed(error))) => {
-                    log::warn!("MilkDrop for the skin could not start: {error}");
+                    log::warn!("MilkDrop behind the lyrics could not start: {error}");
                     self.phase = Phase::Off;
                     self.failed(now, false);
                 }
@@ -315,7 +312,7 @@ impl Stream {
                         Some(status) if status.success() => {}
                         Some(status) => self.failed(now, no_graphics(status)),
                         None => {
-                            log::warn!("MilkDrop for the skin stopped drawing");
+                            log::warn!("MilkDrop behind the lyrics stopped drawing");
                             self.failed(now, false);
                         }
                     }
@@ -349,7 +346,7 @@ impl Stream {
             });
         match spawned {
             Ok(_) => self.phase = Phase::Starting(receiver),
-            Err(error) => log::warn!("could not start MilkDrop for the skin: {error}"),
+            Err(error) => log::warn!("could not start MilkDrop behind the lyrics: {error}"),
         }
     }
 
@@ -617,8 +614,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// With a frame published the pane has a picture, and the commands of a
-    /// skin reach the child; without one they do not claim to.
+    /// Preset commands reach the child once the picture is visible.
     #[test]
     fn a_published_frame_becomes_the_picture() {
         let (mut stream, dir) = stream("frame", "exec cat >/dev/null");

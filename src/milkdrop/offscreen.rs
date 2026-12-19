@@ -1,6 +1,6 @@
 //! The MilkDrop child with no window: it draws into a framebuffer of its own
 //! and publishes each finished frame to shared memory, for the app to show in
-//! a skin's pane.
+//! the lyrics backdrop.
 //!
 //! On Linux the context comes straight from a graphics device through EGL, so
 //! no display server is involved and nothing can appear on screen. macOS and

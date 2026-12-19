@@ -11,13 +11,13 @@
   <description>
     <p>
       A Spotify client written in Rust with no browser engine. It starts
-      in well under a second, plays music on this computer, and controls other
-      Spotify Connect devices.
+      in well under a second and plays music on this computer. An optional
+      Remote playback switch enables control of other Spotify Connect devices.
     </p>
     <p>
       Browse your library, search Spotify, edit playlists, manage the queue,
       and view lyrics. It also has keyboard shortcuts, media-key support,
-      background playback, and a mini player for classic Winamp skins.
+      background playback, and the MilkDrop visualizer.
       Playback needs Spotify Premium.
     </p>
   </description>
@@ -30,10 +30,6 @@
     <screenshot type="default">
       <caption>A playlist, with the queue open and a track playing on a remote speaker</caption>
       <image>https://raw.githubusercontent.com/crmne/spotifast/main/docs/screenshot.png</image>
-    </screenshot>
-    <screenshot>
-      <caption>The mini player wearing the built-in Winamp skin</caption>
-      <image>https://raw.githubusercontent.com/crmne/spotifast/main/docs/assets/images/winamp.png</image>
     </screenshot>
   </screenshots>
   <branding>

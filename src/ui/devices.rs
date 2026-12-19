@@ -393,6 +393,14 @@ pub fn popup(app: &mut App, ctx: &egui::Context) {
         .show(ctx, |ui| {
             super::widgets::menu_frame(&palette).show(ui, |ui| {
                 ui.set_width(width);
+                if !app.settings.remote_playback {
+                    if app.local_ready {
+                        output_picker(app, ui);
+                    } else if !app.settings.soloist_enabled {
+                        enable_playback_row(app, ui);
+                    }
+                    return;
+                }
                 ui.horizontal(|ui| {
                     ui.add_space(6.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

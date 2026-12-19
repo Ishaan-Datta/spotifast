@@ -25,9 +25,6 @@ clap = { version = "4.5", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 log = "0.4"
-# Watches the skins folder, so a rewritten skin is read again. Already in the
-# tree through fastframe-theme, which watches the themes folder the same way.
-notify = "9"
 # One protected-store API, with only each target's native provider below.
 # Durable Spotify grants must not be copied into ordinary state JSON.
 keyring-core = "1"
@@ -114,30 +111,14 @@ directories = "6"
 fastframe-now-playing = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
 # The desktop entry name a Flatpak exports, which the window's app id matches.
 fastframe-desktop = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
-# Reading installed fonts for MilkDrop's overlays, the Winamp playlist's
-# pixel text, and the playlist face. skrifa is the parser epaint already
-# rasterizes with, and the version has to track epaint's or the binary
-# compiles two copies of it; memmap2 keeps the search for the playlist face
-# to the few pages of each font that name it. fastframe-fonts uses both.
+# Reading installed fonts and drawing MilkDrop's overlays.
 skrifa = "0.44"
 memmap2 = "0.9"
-# Shaping for that pixel text (src/ui/winamp/pixel_text.rs): joining Arabic
-# letters and forming their ligatures before the line is rasterized. It is
-# the shaper epaint draws with, at the version epaint is built against, so
-# the playlist joins letters the way every other view does. Already compiled
-# for epaint and fastframe-emoji, so it adds no code to the build.
-harfrust = "0.12"
-# bmp is for Winamp skins, whose bitmaps are BMP files; gif is for Windows
-# Media Player skins, which are often drawn as GIFs. webp is for cover
-# URLs: Spotify's CDN sometimes serves the same cover as WebP, and without
-# this every size of it fails to decode and the placeholder is drawn.
+# Includes WebP support for Spotify's cover URLs.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "bmp", "webp", "gif"] }
-# Inflating the zip a Winamp skin comes as (src/skin/zip.rs). Already
-# compiled for reqwest's gzip support, so this adds no code to the build.
+# Inflating MilkDrop preset packs. Already compiled for reqwest's gzip support.
 flate2 = "1"
-# Filling glyph outlines with no anti-aliasing for the Winamp playlist's
-# text (src/ui/winamp/pixel_text.rs). Already compiled for the SVG icons
-# through egui_extras and resvg, so this adds no code to the build.
+# Rasterizing the MilkDrop overlays and Windows taskbar icons.
 tiny-skia = "0.11"
 # MilkDrop, as libprojectM reimplements it, for the MilkDrop window
 # (src/milkdrop.rs). Built into the binary, so it stays one file.
@@ -275,11 +256,6 @@ zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-tokio-c
 # (src/appearance.rs). AccessKit and fastframe's desktop crates already
 # compile this version.
 zbus = { version = "5", default-features = false, features = ["tokio"] }
-# Keeps the X11 mini player out of the taskbar with _NET_WM_STATE_SKIP_TASKBAR
-# (src/window.rs), which winit only offers on Windows. winit already
-# compiles this version.
-x11rb = { version = "0.13", default-features = false }
-
 [build-dependencies]
 # Compile the small macOS and Windows Soloist audio adapters.
 cc = { version = "1", optional = true }

@@ -6,7 +6,7 @@
 //! child through a shared-memory ring.
 //!
 //! The same child can draw without a window of its own and publish frames to
-//! shared memory ([`frames`]), for the app to show inside a skin ([`pane`]).
+//! shared memory ([`frames`]), for the app to show behind the lyrics ([`pane`]).
 //! projectM stays out of the app's process either way: on egui's thread it
 //! would freeze the interface.
 //!
@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 pub mod child;
 #[cfg(feature = "milkdrop")]
 pub mod engine;
-/// Finished frames in shared memory, from the child to a skin's pane.
+/// Finished frames in shared memory, from the child to the lyrics backdrop.
 #[cfg(feature = "milkdrop")]
 pub mod frames;
 /// The app's side of the child process: spawning it and talking to it.
@@ -500,7 +500,7 @@ pub fn fetch_pack(
 
 /// Writes the `.milk` files of a zip into the folder.
 pub fn unpack_presets(zip: &[u8], folder: &Path) -> Result<usize, String> {
-    let archive = crate::skin::zip::Archive::parse(zip).map_err(|error| error.to_string())?;
+    let archive = crate::zip::Archive::parse(zip).map_err(|error| error.to_string())?;
     std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
     let mut written = 0;
     for entry in archive.entries() {
@@ -789,7 +789,7 @@ mod tests {
     #[test]
     fn a_pack_is_unpacked_flat() {
         let dir = temp_dir("milkdrop-pack");
-        let zip = crate::skin::zip::write(&[
+        let zip = crate::zip::write(&[
             (
                 "pack-master/Dancer/One.milk",
                 b"[preset00]".as_slice(),
@@ -821,7 +821,7 @@ mod tests {
         }
         assert!(is_plain_file_name("Good One.milk"));
         let dir = temp_dir("milkdrop-confined");
-        let zip = crate::skin::zip::write(&[
+        let zip = crate::zip::write(&[
             ("pack/C:Evil.milk", b"[preset00]".as_slice(), false),
             ("pack/Good.milk", b"[preset00]".as_slice(), false),
         ]);

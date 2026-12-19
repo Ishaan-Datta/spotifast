@@ -20,12 +20,10 @@ pub mod search;
 pub mod settings;
 pub mod show;
 pub mod sidebar;
-pub mod skin_cards;
 mod soloist;
 pub mod topbar;
 mod update;
 pub mod widgets;
-pub mod winamp;
 
 use egui::{Align2, Color32, Context, CornerRadius, Frame, Id, Margin, Rect, Stroke, vec2};
 
@@ -39,9 +37,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let ctx = &ctx;
     keys::handle(app, ctx);
-    for path in winamp::dropped_skins(ctx) {
-        app.actions.push(Action::InstallSkin(path));
-    }
     let signed_in = app.is_connected() && app.user.is_some();
     let connecting = matches!(app.auth, AuthStatus::Connecting | AuthStatus::Starting)
         || (app.is_connected() && app.user.is_none());
@@ -449,6 +444,17 @@ fn slow_banner(app: &mut App, ui: &mut egui::Ui) {
 fn audio_key_banner(app: &mut App, ui: &mut egui::Ui) {
     use crate::i18n::gettext;
     let locale = app.locale;
+    let mut links = Vec::new();
+    if app.settings.remote_playback {
+        links.push((
+            gettext(locale, "Play on another device"),
+            Action::PlayOnAnotherDevice,
+        ));
+    }
+    links.push((
+        gettext(locale, "Why?"),
+        Action::OpenUrl(AUDIO_KEY_GUIDE.into()),
+    ));
     banner(
         app,
         ui,
@@ -461,16 +467,7 @@ fn audio_key_banner(app: &mut App, ui: &mut egui::Ui) {
             "Spotify refused the key that unlocks the audio. Spotifast can't fix that, but it sometimes clears up on its own. You can still play on your phone or another Spotify device.",
         ),
         false,
-        vec![
-            (
-                gettext(locale, "Play on another device"),
-                Action::PlayOnAnotherDevice,
-            ),
-            (
-                gettext(locale, "Why?"),
-                Action::OpenUrl(AUDIO_KEY_GUIDE.into()),
-            ),
-        ],
+        links,
         Some(Action::CloseAudioKeyBanner),
     );
 }

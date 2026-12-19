@@ -2658,18 +2658,6 @@ dependencies = [
 
 [[package]]
 name = "harfrust"
-version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c03d949a14aa089bbb282f7dd76a498a7f684428e4257202efc119ec010376f9"
-dependencies = [
- "bitflags 2.13.2",
- "bytemuck",
- "read-fonts 0.41.0",
- "smallvec",
-]
-
-[[package]]
-name = "harfrust"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "865dcc4105d51c323d8fedbb2d75b5e9c8ecddf5613f74c82f851d0afbc97114"
@@ -6375,7 +6363,6 @@ dependencies = [
  "futures-util",
  "glutin",
  "glutin-winit",
- "harfrust 0.12.0",
  "hmac 0.12.1",
  "http",
  "httpdate",
@@ -6393,7 +6380,6 @@ dependencies = [
  "md-5",
  "mdns-sd",
  "memmap2",
- "notify",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
@@ -6430,7 +6416,6 @@ dependencies = [
  "windows-sys 0.60.2",
  "winit",
  "winresource",
- "x11rb",
  "zbus 5.19.0",
  "zbus-secret-service-keyring-store",
  "zip",
