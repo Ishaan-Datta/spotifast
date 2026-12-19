@@ -748,6 +748,13 @@ count sort last.
 The same answer gives an artist's monthly listeners, which the top of the
 artist page then shows first.
 
+## Liked songs on artist pages
+
+An artist's **Liked Songs** section shows tracks you saved that credit that
+artist, including collaborations. Select **See more** for additional songs.
+Playing a row starts a list of the artist's liked tracks. Liking or unliking
+a song updates the section through the same library as **Liked Songs**.
+
 ## Discography
 
 An artist's discography can be narrowed to Albums, Singles & EPs, Compilations

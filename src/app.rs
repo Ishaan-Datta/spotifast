@@ -4805,6 +4805,14 @@ impl App {
         }
 
         if self.is_connected() && !self.offline {
+            // Continue the shared Liked Songs list while an artist page needs it.
+            if !self.window_hidden
+                && matches!(self.page(), Page::Artist(_))
+                && self.library.liked.error.is_none()
+                && self.library.liked.can_load_more()
+            {
+                self.load_more(Page::LikedSongs);
+            }
             self.poll_remote_if_due();
             if let Some(due) = self.remote_recheck_at
                 && !self.remote_poll_pending
@@ -6095,6 +6103,9 @@ impl App {
                 }
             }
             Page::Artist(id) => {
+                if !self.offline {
+                    self.ensure_liked_songs();
+                }
                 let page = self.artist_pages.entry(id.clone()).or_default();
                 if self.network_reachable {
                     if page.artist.needs_load() {
@@ -13086,6 +13097,11 @@ impl App {
             Action::ToggleShowAllTop(id) => {
                 if let Some(page) = self.artist_pages.get_mut(&id) {
                     page.show_all_top = !page.show_all_top;
+                }
+            }
+            Action::ShowArtistLikedRows { id, limit } => {
+                if let Some(page) = self.artist_pages.get_mut(&id) {
+                    page.liked_limit = limit;
                 }
             }
             Action::Reload(page) => self.reload(page),
@@ -36553,6 +36569,53 @@ mod tests {
         app.receive_liked_cache("bob", generation, Some(cache));
         assert!(!app.liked_songs.cache_checked);
         assert!(app.library.liked.items.is_empty());
+    }
+
+    #[test]
+    fn artist_pages_continue_loading_the_account_likes_while_open() {
+        use crate::api::models::SavedTrack;
+
+        let mut app = cached_liked_app();
+        app.settings.check_for_updates = false;
+        app.settings.remote_playback = false;
+        app.network_reachable = true;
+        let ctx = egui::Context::default();
+        let artist = Page::Artist("artist".into());
+        let generation = app.liked_songs.generation;
+        app.handle_api(ApiResponse::SavedTracks {
+            offset: 100,
+            generation,
+            account_id: Some("alice".into()),
+            result: Ok(ApiPage {
+                items: vec![SavedTrack::default()],
+                total: 102,
+                limit: 1,
+                offset: 100,
+                next: Some("next".into()),
+            }),
+        });
+        assert_eq!(app.library.liked.next_offset, Some(101));
+        app.open(Page::Search);
+        app.tick(&ctx);
+        assert!(!app.library.liked.loading);
+
+        app.open(artist);
+        app.tick(&ctx);
+        assert!(app.library.liked.loading);
+        assert_eq!(app.liked_songs.generation, generation);
+        app.handle_api(ApiResponse::SavedTracks {
+            offset: 101,
+            generation,
+            account_id: Some("alice".into()),
+            result: Ok(ApiPage {
+                items: vec![SavedTrack::default()],
+                total: 102,
+                limit: 1,
+                offset: 101,
+                next: None,
+            }),
+        });
+        assert!(app.library.liked.is_complete());
     }
 
     #[test]

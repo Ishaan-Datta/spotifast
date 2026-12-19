@@ -933,6 +933,9 @@ pub struct ArtistPage {
     pub related: Loadable<Vec<Artist>>,
     pub filter: DiscographyFilter,
     pub show_all_top: bool,
+    pub(crate) liked_revision: Option<u64>,
+    pub(crate) liked_tracks: Vec<PlayableItem>,
+    pub(crate) liked_limit: usize,
 }
 
 /// A radio page: the songs Spotify mixed for its seed, which are the songs
@@ -1316,6 +1319,10 @@ pub enum Action {
         filter: DiscographyFilter,
     },
     ToggleShowAllTop(String),
+    ShowArtistLikedRows {
+        id: String,
+        limit: usize,
+    },
     Reload(Page),
     SignIn,
     CancelSignIn,

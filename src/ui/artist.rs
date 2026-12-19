@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
-use crate::api::models::{Artist, PlayableItem, pick_image};
+use crate::api::models::{Artist, PlayableItem, SavedTrack, pick_image};
 use crate::app::App;
 use crate::i18n::{Locale, gettext, ngettext, pgettext};
-use crate::model::{Action, DiscographyFilter, Loadable, Page, RowContext};
+use crate::model::{Action, ArtistPage, DiscographyFilter, Loadable, Page, PagedList, RowContext};
 use crate::theme::{self, Icon};
 use crate::util;
 
@@ -17,13 +17,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, id: &str) {
     if !app.artist_pages.contains_key(id) {
         app.ensure_loaded(Page::Artist(id.to_string()));
     }
-    let Some(page) = app.artist_pages.remove(id) else {
+    let Some(mut page) = app.artist_pages.remove(id) else {
         return;
     };
     let preview =
         super::loading_preview(ui.ctx(), id, &page.artist, || app.known_artist(id).cloned());
     let palette = app.palette;
     let locale = app.locale;
+    sync_liked_tracks(&app.library.liked, &mut page, id);
     match &page.artist {
         Loadable::Loaded(artist) => {
             artist_hero(app, ui, artist, preview.as_deref());
@@ -112,6 +113,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, id: &str) {
                 }
             }
             ui.add_space(20.0);
+
+            liked_songs(app, ui, id, &page);
 
             if let Some(upcoming) = app.artist_prereleases.get(&artist.uri).cloned()
                 && upcoming.is_upcoming(jiff::Timestamp::now().as_second())
@@ -363,6 +366,108 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, id: &str) {
         }
     }
     app.artist_pages.insert(id.to_string(), page);
+}
+
+fn sync_liked_tracks(liked: &PagedList<SavedTrack>, page: &mut ArtistPage, id: &str) {
+    if page.liked_revision == Some(liked.revision) {
+        return;
+    }
+    let uri = format!("spotify:artist:{id}");
+    page.liked_tracks = liked
+        .items
+        .iter()
+        .filter(|saved| {
+            saved.track.artists.iter().any(|credit| {
+                credit.id.as_deref() == Some(id)
+                    || (credit.id.is_none() && credit.uri.as_deref() == Some(uri.as_str()))
+            })
+        })
+        .map(|saved| PlayableItem::Track(saved.track.clone()))
+        .collect();
+    page.liked_revision = Some(liked.revision);
+}
+
+fn liked_songs(app: &mut App, ui: &mut egui::Ui, id: &str, page: &ArtistPage) {
+    const PREVIEW: usize = 5;
+    const MORE: usize = 20;
+    let Some(user_id) = app.user_id() else {
+        return;
+    };
+    let tracks = &page.liked_tracks;
+    let liked = &app.library.liked;
+    let error = liked.error.clone().filter(|_| !liked.loading);
+    let loading = app.network_reachable && !app.offline && error.is_none() && !liked.is_complete();
+    if tracks.is_empty() && !loading && error.is_none() {
+        return;
+    }
+    let palette = app.palette;
+    let locale = app.locale;
+    let limit = page.liked_limit.max(PREVIEW);
+    let context = RowContext::View {
+        uris: tracks
+            .iter()
+            .filter(|item| app.row_playable(item))
+            .map(|item| item.uri().to_string())
+            .collect(),
+        context_uri: crate::link::liked_songs_uri(user_id),
+        editable_playlist: None,
+    };
+
+    ui.push_id("artist-liked-songs", |ui| {
+        theme::section_title(ui, &palette, &gettext(locale, "Liked Songs"));
+        ui.add_space(4.0);
+        ui.add_enabled_ui(app.network_reachable, |ui| {
+            if !ui.is_enabled() {
+                ui.multiply_opacity(0.55);
+            }
+            let mut index = 0;
+            for (shown, item) in tracks.iter().take(limit).enumerate() {
+                widgets::track_row(
+                    ui,
+                    app,
+                    TrackRow {
+                        index,
+                        number: Some(shown + 1),
+                        item,
+                        context: &context,
+                        show_cover: !app.settings.tracklist_compact,
+                        show_album: true,
+                        added_at: None,
+                        added_by: None,
+                        show_added_by: false,
+                        show_plays: false,
+                        compact: false,
+                        thin: app.settings.tracklist_compact,
+                        shift: 0.0,
+                        picked: false,
+                        picked_songs: &[],
+                        picked_positions: &[],
+                        position: None,
+                    },
+                );
+                index += usize::from(app.row_playable(item));
+            }
+        });
+        if loading {
+            widgets::loading_row(ui, &palette, locale);
+        } else if let Some(error) = error {
+            widgets::error_row(ui, app, &error, Some(Page::LikedSongs));
+        }
+        if tracks.len() > PREVIEW {
+            let (label, next_limit) = if tracks.len() > limit {
+                (gettext(locale, "See more"), limit + MORE)
+            } else {
+                (gettext(locale, "Show less"), PREVIEW)
+            };
+            if theme::soft_button(ui, &palette, None, &label, false).clicked() {
+                app.actions.push(Action::ShowArtistLikedRows {
+                    id: id.to_string(),
+                    limit: next_limit,
+                });
+            }
+        }
+        ui.add_space(20.0);
+    });
 }
 
 fn upcoming_release(

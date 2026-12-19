@@ -2059,6 +2059,108 @@ mod tests {
     }
 
     #[test]
+    fn the_artist_liked_section_plays_only_matching_available_songs() {
+        use crate::i18n::Locale;
+        use crate::model::{Action, RowContext};
+        use egui::accesskit::Role;
+
+        let (ctx, mut app) = accessible_app("artist-liked-songs");
+        let entry = |name: &str, artists: Vec<ArtistRef>, playable: bool| SavedTrack {
+            track: Track {
+                uri: format!("spotify:track:{name}"),
+                name: name.into(),
+                artists,
+                is_playable: Some(playable),
+                ..Track::default()
+            },
+            ..SavedTrack::default()
+        };
+        let primary = entry("Primary", vec![artist_ref(0)], true);
+        let unavailable = entry("Unavailable", vec![artist_ref(0)], false);
+        let collaboration = entry("Collaboration", vec![artist_ref(1), artist_ref(0)], true);
+        let same_name = entry(
+            "Different artist",
+            vec![ArtistRef {
+                name: artist_ref(0).name,
+                ..artist_ref(1)
+            }],
+            true,
+        );
+        let page = app.artist_pages.get_mut("art0").unwrap();
+        page.top_tracks = Loadable::Loaded(vec![track(10)]);
+        app.library.liked.reset();
+        app.library.liked.absorb(
+            0,
+            ApiPage::whole(vec![
+                primary.clone(),
+                unavailable.clone(),
+                collaboration.clone(),
+                same_name.clone(),
+            ]),
+        );
+
+        let draw = |app: &mut App, events| {
+            app.actions.clear();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1080.0, 1400.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| crate::ui::artist::show(app, ui, "art0"),
+            );
+            output.textures_delta.clear();
+            output.platform_output.accesskit_update.unwrap()
+        };
+        draw(&mut app, vec![]);
+        let tree = draw(&mut app, vec![]);
+        let label = |saved: &SavedTrack| {
+            crate::ui::widgets::row_label(
+                Locale::English,
+                &PlayableItem::Track(saved.track.clone()),
+            )
+        };
+        let collaboration_row = accessible_node(&tree, &label(&collaboration), Role::Button);
+        accessible_node(&tree, &label(&unavailable), Role::Button);
+        assert!(
+            !tree
+                .nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some(label(&same_name).as_str()))
+        );
+        draw(
+            &mut app,
+            vec![accessible_action(
+                collaboration_row,
+                egui::accesskit::Action::Click,
+                None,
+            )],
+        );
+        assert!(app.actions.iter().any(|action| matches!(
+            action,
+            Action::PlayFromRow { context: RowContext::View { uris, .. }, index: 1, uri }
+                if uri == &collaboration.track.uri
+                    && uris.as_ref() == [primary.track.uri.as_str(), collaboration.track.uri.as_str()]
+        )));
+
+        app.library.liked.reset();
+        app.library
+            .liked
+            .absorb(0, ApiPage::whole(vec![primary, unavailable, same_name]));
+        let tree = draw(&mut app, vec![]);
+        assert!(
+            !tree
+                .nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some(label(&collaboration).as_str()))
+        );
+        app.backend.shutdown();
+    }
+
+    #[test]
     fn artist_upcoming_card_opens_countdown_without_saving_or_playing() {
         let (ctx, mut app) = accessible_app("artist-upcoming");
         let uri = "spotify:prerelease:08LfxqlFRyEpd5h32mB8ho";
@@ -12694,12 +12796,12 @@ mod tests {
         for _ in 0..4 {
             draw(&mut app, Vec::new());
         }
-        let wheel = |notches: f32| {
+        let wheel = |points: f32| {
             vec![
                 egui::Event::PointerMoved(egui::pos2(550.0, 400.0)),
                 egui::Event::MouseWheel {
-                    unit: egui::MouseWheelUnit::Line,
-                    delta: egui::vec2(0.0, -notches),
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -points),
                     phase: egui::TouchPhase::Move,
                     modifiers: egui::Modifiers::NONE,
                     source: egui::MouseWheelSource::Unknown,
@@ -12714,8 +12816,7 @@ mod tests {
                 })
                 .and_then(|(_, node)| node.bounds())
         };
-        // egui smooths a wheel notch over a few frames, so let the page come
-        // to rest after each one before reading the chip's position.
+        // Let the page settle after scrolling before reading the chip's position.
         macro_rules! settle {
             () => {{
                 let mut last = f32::NAN;
@@ -12738,27 +12839,32 @@ mod tests {
         }
         let mut at = None;
         let mut before = 0.0;
-        let mut direction = 1.0;
-        for _ in 0..20 {
+        let mut last_bounds = None;
+        for _ in 0..40 {
             let (offset, tree) = draw(&mut app, Vec::new());
-            let Some(bounds) = chip_bounds(&tree) else {
-                draw(&mut app, wheel(direction));
+            before = offset;
+            last_bounds = chip_bounds(&tree);
+            let Some(bounds) = last_bounds else {
+                draw(&mut app, wheel(120.0));
                 settle!();
                 continue;
             };
             if bounds.y0 >= 60.0 && bounds.y1 <= 200.0 {
-                before = offset;
                 at = Some(egui::pos2(
                     ((bounds.x0 + bounds.x1) / 2.0) as f32,
                     ((bounds.y0 + bounds.y1) / 2.0) as f32,
                 ));
                 break;
             }
-            direction = if bounds.y0 < 60.0 { -1.0 } else { 1.0 };
-            draw(&mut app, wheel(direction));
+            draw(
+                &mut app,
+                wheel((bounds.y0 as f32 - 120.0).clamp(-120.0, 120.0)),
+            );
             settle!();
         }
-        let at = at.unwrap_or_else(|| panic!("no visible {singles:?} chip"));
+        let at = at.unwrap_or_else(|| {
+            panic!("no visible {singles:?} chip at scroll {before}, bounds {last_bounds:?}")
+        });
         draw(
             &mut app,
             vec![

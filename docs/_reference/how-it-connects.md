@@ -180,6 +180,12 @@ many requests" (HTTP 429), those accounts also see a banner offering the same
 setup, at most once a day and never again after it was closed three times.
 It reads the answer the request already received and adds no request.
 
+The **Liked Songs** section on artist pages uses the account's saved-track
+cache. While an artist page is visible, Spotifast reads missing Liked Songs
+pages one at a time through the existing Web API grant. The section uses the
+same like and unlike updates as the library. A failed page pauses loading
+until you retry.
+
 Since 0.8.0, explicitly sorting a Library section loads its remaining
 pages through the existing Web API grant, one at a time, while loaded entries
 stay visible. A failed page stops automatic loading. Spotify custom playlist
