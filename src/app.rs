@@ -1320,7 +1320,7 @@ impl App {
             .as_deref()
             .and_then(Page::decode)
             .filter(|page| !matches!(page, Page::Settings | Page::Queue))
-            .unwrap_or(Page::Home);
+            .unwrap_or(Page::Search);
 
         let palette = settings.fixed_palette().unwrap_or_else(Palette::dark);
         let mut app = Self {
@@ -3812,7 +3812,7 @@ impl App {
                     self.load_top_songs(true);
                 }
             }
-            Page::Home | Page::Search => {}
+            Page::Search => {}
             Page::LikedSongs => {
                 if !self.liked_songs.cache_checked {
                     self.ensure_liked_songs();
@@ -3965,7 +3965,7 @@ impl App {
         self.friends_fetched_at = None;
         self.friends_generation += 1;
         // Answers still on their way belong to the signed-out account's
-        // Home.
+        // Top Songs previews and rankings.
         self.home = HomeData {
             generation: self.home.generation,
             top_songs_generation: self.home.top_songs_generation,
@@ -6024,7 +6024,6 @@ impl App {
                     Action::OpenUrl("https://github.com/crmne/spotifast".into()),
                     false,
                 ),
-                MenuCommand::Home => (Action::Open(Page::Home), true),
                 MenuCommand::Search => (Action::FocusSearch, true),
                 MenuCommand::LikedSongs => (Action::Open(Page::LikedSongs), true),
                 MenuCommand::Sidebar => (Action::ToggleSidebar, true),
@@ -6477,6 +6476,18 @@ impl App {
         });
     }
 
+    fn load_more_playlists(&mut self) {
+        if self.network_reachable
+            && let Some(offset) = self.library.playlists_next.take()
+        {
+            self.library.playlists_asked = Some(offset);
+            self.backend.api(ApiRequest::MyPlaylists {
+                offset,
+                generation: self.library.playlists_generation,
+            });
+        }
+    }
+
     /// Records a playlist created or removed here, replacing an earlier
     /// change to the same playlist.
     fn edit_playlists(&mut self, edit: PlaylistEdit) {
@@ -6722,7 +6733,7 @@ impl App {
                     self.load_top_songs(false);
                 }
             }
-            Page::Home | Page::Search => {}
+            Page::Search => {}
             Page::LikedSongs => self.ensure_liked_songs(),
             Page::Albums => {
                 if self.network_reachable && !self.library.albums.loaded_once {
@@ -7210,15 +7221,6 @@ impl App {
                         list.loading = true;
                         self.backend.api(ApiRequest::ShowEpisodes { id, offset });
                     }
-                }
-            }
-            Page::Home => {
-                if let Some(offset) = self.library.playlists_next.take() {
-                    self.library.playlists_asked = Some(offset);
-                    self.backend.api(ApiRequest::MyPlaylists {
-                        offset,
-                        generation: self.library.playlists_generation,
-                    });
                 }
             }
             Page::Search => self.load_more_search(),
@@ -8380,7 +8382,7 @@ impl App {
         }
     }
 
-    /// Applies an API response to the current page and ignores stale Home data.
+    /// Applies an API response to the current page.
     fn handle_api(&mut self, mut response: ApiResponse) {
         match &mut response {
             ApiResponse::Playlist {
@@ -8855,7 +8857,7 @@ impl App {
                     };
                     self.library.playlists_next = next_offset;
                     if next_offset.is_some() {
-                        self.load_more(Page::Home);
+                        self.load_more_playlists();
                         if self.library.playlists_asked.is_none() {
                             // Offline, the next page was not asked for. The
                             // load ends with what is shown, and the network
@@ -9374,7 +9376,7 @@ impl App {
                     self.load_playlists();
                     if !followed && matches!(self.page(), Page::Playlist(current) if *current == id)
                     {
-                        self.open(Page::Home);
+                        self.open(Page::Search);
                     }
                 }
                 Err(error) => {
@@ -10772,9 +10774,9 @@ impl App {
     }
 
     /// Soloist plays Liked Songs from the loaded rows (`liked_songs_as_list`).
-    /// With none loaded yet, as when Liked Songs starts from the sidebar or
-    /// Home before its page was opened, this loads them and holds the play
-    /// until they arrive (`replay_liked_play`). Returns whether it held it.
+    /// Starting Liked Songs from the sidebar can happen before the rows
+    /// have loaded. This holds the play until `replay_liked_play` can
+    /// use the rows. Returns whether it held the play.
     fn wait_for_liked_songs(&mut self, request: &PlayRequest, shuffle_first: bool) -> bool {
         if !plays_liked_songs(request)
             || !self.targets_own_soloist()
@@ -13738,7 +13740,7 @@ impl App {
             Action::SignOut => {
                 self.backend.send(Command::SignOut);
                 self.show_friends_panel = false;
-                self.history = vec![Page::Home];
+                self.history = vec![Page::Search];
                 self.history_index = 0;
             }
             Action::ToggleSidebar => {
@@ -18931,38 +18933,55 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_new_releases_page_opens_a_local_home() {
-        let mut seed = test_app("retired-new-releases");
+    fn search_is_the_default_and_supported_saved_pages_are_restored() {
+        let mut seed = test_app("startup-page");
         let dirs = seed.dirs.clone();
         seed.backend.shutdown();
         std::fs::create_dir_all(&dirs.state).unwrap();
-        std::fs::write(dirs.session_file(), r#"{"last_page":"new-releases"}"#).unwrap();
-        let mut app = App::new(
-            &Waker::default(),
-            dirs.clone(),
-            Settings::default(),
-            AppOptions {
-                media_controls: false,
-                restore_sign_in: false,
-                tray: false,
-                autostart: false,
-            },
-        );
-        assert_eq!(*app.page(), Page::Home);
-        app.handle_auth(AuthStatus::Connected {
-            username: "alice".into(),
-        });
-        app.open(Page::Search);
-        app.open(Page::Home);
-        app.on_network_restored();
-        app.handle_playback(LocalPlayback::Ready {
-            device_id: "local".into(),
-        });
-        assert!(app.backend.take_top_tracks_requests().is_empty());
-        assert!(app.backend.take_home_cache_stores().is_empty());
-        assert!(!app.library.shows.loading);
-        assert!(!app.recents.loading);
-        app.backend.shutdown();
+        for (saved, expected) in [
+            (None, Page::Search),
+            (Some("home"), Page::Search),
+            (Some("new-releases"), Page::Search),
+            (Some("settings"), Page::Search),
+            (Some("queue"), Page::Search),
+            (Some("playlist:saved"), Page::Playlist("saved".into())),
+        ] {
+            if let Some(last_page) = saved {
+                let state = SessionState {
+                    last_page: Some(last_page.into()),
+                    ..Default::default()
+                };
+                std::fs::write(dirs.session_file(), state.encode().unwrap()).unwrap();
+            }
+            let mut app = App::new(
+                &Waker::default(),
+                dirs.clone(),
+                Settings::default(),
+                AppOptions {
+                    media_controls: false,
+                    restore_sign_in: false,
+                    tray: false,
+                    autostart: false,
+                },
+            );
+            assert_eq!(app.page(), &expected, "restoring {saved:?}");
+            if expected == Page::Search {
+                assert!(app.search.query.is_empty());
+                assert!(app.search.committed.is_empty());
+                app.handle_auth(AuthStatus::Connected {
+                    username: "alice".into(),
+                });
+                app.on_network_restored();
+                app.handle_playback(LocalPlayback::Ready {
+                    device_id: "local".into(),
+                });
+                assert!(app.backend.take_top_tracks_requests().is_empty());
+                assert!(app.backend.take_home_cache_stores().is_empty());
+                assert!(!app.library.shows.loading);
+                assert!(!app.recents.loading);
+            }
+            app.backend.shutdown();
+        }
         std::fs::remove_dir_all(dirs.state.parent().unwrap()).unwrap();
     }
 
@@ -19046,7 +19065,7 @@ mod tests {
         let (period, offset, full, _gen) = requests[0];
         assert_eq!(period, TopPeriod::MediumTerm);
         assert_eq!(offset, 0);
-        assert!(!full, "Home shelf asks for preview limit, not full list");
+        assert!(!full, "asks for the preview limit");
 
         // Selecting the same loading period again does not duplicate the request.
         app.actions
@@ -25466,7 +25485,7 @@ mod tests {
         app.receive_prerelease(uri, 1, Ok(data()));
         assert!(app.album_pages.is_empty());
         assert_eq!(app.pending_link.as_deref(), Some(uri));
-        app.open(Page::Home);
+        app.open(Page::Search);
         app.receive_prerelease(uri, 2, Ok(data()));
         assert!(
             app.album_pages.is_empty(),
@@ -25534,7 +25553,7 @@ mod tests {
         let mut app = test_app("prerelease-history");
         let uri = "spotify:prerelease:0kRaNkRxpO16BjxJU0IQAL";
         app.user = Some(crate::api::models::User::default());
-        app.open(Page::Search);
+        app.open(Page::LikedSongs);
         let ctx = egui::Context::default();
         for (action, generation) in [(Action::Back, 1), (Action::Forward, 2)] {
             app.pending_link = Some(uri.into());
@@ -26593,7 +26612,7 @@ mod tests {
         app.open(Page::Settings);
         app.maybe_suggest_personal_app();
         assert!(app.dialog.is_none());
-        app.open(Page::Home);
+        app.open(Page::Search);
         app.maybe_suggest_personal_app();
         assert!(matches!(app.dialog, Some(Dialog::PersonalAppIntro)));
         app.handle_auth(AuthStatus::SignedOut);
@@ -26771,7 +26790,7 @@ mod tests {
         app.open(Page::Settings);
         app.maybe_show_slow_banner(now);
         assert!(!app.slow_banner, "on the Settings page");
-        app.open(Page::Home);
+        app.open(Page::Search);
         app.maybe_show_slow_banner(now);
         assert!(app.slow_banner);
 
@@ -28155,7 +28174,7 @@ mod tests {
         app.milkdrop_backdrop = true;
         app.skin_return = true;
         app.lyrics_fullscreen = Some(false);
-        app.actions.push(Action::Open(Page::Home));
+        app.actions.push(Action::Open(Page::Search));
         app.apply_actions(&ctx);
         assert!(
             !app.settings.winamp_window,
@@ -37325,7 +37344,7 @@ mod tests {
         app.apply_actions(&ctx);
 
         // #then the window is asked for but the page waits
-        assert_eq!(*app.page(), Page::Home);
+        assert_eq!(*app.page(), Page::Search);
         assert_eq!(app.pending_link.as_deref(), Some("spotify:playlist:pl1"));
 
         // #when the account arrives
@@ -37411,7 +37430,7 @@ mod tests {
 
         // #then
         assert_eq!(app.pending_link, None);
-        assert_eq!(*app.page(), Page::Home);
+        assert_eq!(*app.page(), Page::Search);
         assert!(
             app.toasts
                 .iter()
@@ -37430,7 +37449,7 @@ mod tests {
             app.open_link(crate::link::parse(link).unwrap());
             app.apply_actions(&ctx);
         }
-        assert_eq!(*app.page(), Page::Home);
+        assert_eq!(*app.page(), Page::Search);
         assert!(app.search.query.is_empty());
         assert!(app.pending_link.is_some());
 
@@ -37725,7 +37744,7 @@ mod tests {
         app.library.playlists = Loadable::Loaded(Vec::new());
         app.library.playlists_next = Some(50);
         assert_eq!(reads(&mut app, true), (false, None), "more to come");
-        app.load_more(Page::Home);
+        app.load_more_playlists();
         assert_eq!(app.library.playlists_asked, Some(50));
         assert_eq!(reads(&mut app, true), (false, None), "page on its way");
         app.library.playlists_asked = None;

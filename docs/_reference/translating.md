@@ -36,7 +36,7 @@ not contact an online translation service.
 | Turkish | `tr` | Complete |
 | Ukrainian | `uk` | Complete |
 
-The interface is marked for translation throughout: navigation, Home, Search,
+The interface is marked for translation throughout: navigation, Search,
 Library and collection pages, menus, the player bar, Queue and Lyrics, dialogs,
 keyboard shortcuts, sign-in, Settings and notifications, including tooltips
 and screen-reader names. All bundled catalogues cover every message in the

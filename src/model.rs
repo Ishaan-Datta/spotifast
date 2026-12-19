@@ -108,9 +108,8 @@ fn episode_retained_bytes(episode: &Episode) -> usize {
 /// Every screen the central panel can show.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Page {
-    Home,
     TopSongs,
-    /// The songs of the latest releases from followed artists.
+    /// The search field and results.
     Search,
     LikedSongs,
     Albums,
@@ -131,7 +130,6 @@ pub enum Page {
 impl Page {
     pub fn encode(&self) -> String {
         match self {
-            Page::Home => "home".into(),
             Page::TopSongs => "top-songs".into(),
             Page::Search => "search".into(),
             Page::LikedSongs => "liked".into(),
@@ -151,7 +149,6 @@ impl Page {
 
     pub fn decode(text: &str) -> Option<Self> {
         Some(match text {
-            "home" => Page::Home,
             "top-songs" => Page::TopSongs,
             "search" => Page::Search,
             "liked" => Page::LikedSongs,
@@ -679,11 +676,11 @@ pub struct HomeData {
     /// Whether the user has chosen a period during this session, preventing
     /// late cache restoration from overriding their selection.
     pub top_period_selected: bool,
-    /// The 20-track preview shown on Home for the active period.
+    /// The 20-track preview for the active period.
     pub top_tracks: Loadable<Vec<Track>>,
     /// Cached 20-track previews for each period.
     pub top_tracks_by_period: [Loadable<Vec<Track>>; 3],
-    /// Generations for each period's Home top tracks requests.
+    /// Generations for each period’s top-track preview requests.
     pub top_tracks_generations: [u64; 3],
     /// The separately loaded, complete ranking shown by the Top Songs page for the active period.
     pub top_songs: Loadable<Vec<Track>>,

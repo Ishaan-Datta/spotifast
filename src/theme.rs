@@ -505,7 +505,6 @@ fastframe_icons::icons! {
         Headphones => "headphones",
         Heart => "heart",
         HeartFilled => "heart-filled",
-        House => "house",
         Info => lucide "info",
         Laptop => "laptop",
         Library => "library",

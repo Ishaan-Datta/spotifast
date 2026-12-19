@@ -18,7 +18,7 @@ struct Entry {
     name: String,
     subtitle: String,
     grid_subtitle: String,
-    page: Page,
+    page: Option<Page>,
     uri: String,
     round: bool,
     liked: bool,
@@ -267,7 +267,7 @@ fn finish_entry_interaction(
                     .collect(),
                 saved: true,
             });
-        } else if let Page::Playlist(id) = &entry.page {
+        } else if let Some(Page::Playlist(id)) = &entry.page {
             app.actions.push(Action::AddToPlaylist {
                 playlist_id: id.clone(),
                 playlist_name: entry.name.clone(),
@@ -280,8 +280,8 @@ fn finish_entry_interaction(
         if let Some((folder_id, _, _)) = &entry.folder {
             app.actions
                 .push(Action::ToggleLibraryFolder(folder_id.clone()));
-        } else {
-            app.actions.push(Action::Open(entry.page.clone()));
+        } else if let Some(page) = &entry.page {
+            app.actions.push(Action::Open(page.clone()));
         }
     }
     if !app.settings.sidebar_grid
@@ -316,7 +316,7 @@ fn liked_entry(app: &App) -> Entry {
         name: gettext(app.locale, "Liked Songs").into_owned(),
         subtitle,
         grid_subtitle,
-        page: Page::LikedSongs,
+        page: Some(Page::LikedSongs),
         uri: String::new(),
         round: false,
         liked: true,
@@ -797,7 +797,7 @@ fn folder_rows(app: &App, user_id: &str, entries: &mut Vec<Entry>) {
                     },
                     subtitle: app.locale.folder_playlist_count(count as u32),
                     grid_subtitle: app.locale.playlist_count(count as u32),
-                    page: Page::Home,
+                    page: None,
                     uri: String::new(),
                     round: false,
                     liked: false,
@@ -973,7 +973,7 @@ fn playlist_entry(
         // Translators: {owner} is the name of the playlist's owner.
         subtitle: gettext(locale, "Playlist • {owner}").replace("{owner}", playlist.owner_name()),
         grid_subtitle: playlist.owner_name().to_string(),
-        page: Page::Playlist(playlist.id.clone()),
+        page: Some(Page::Playlist(playlist.id.clone())),
         uri: playlist.uri.clone(),
         round: false,
         liked: false,
@@ -1025,17 +1025,6 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
     let page = app.page().clone();
     let locale = app.locale;
     ui.add_space(4.0);
-    if nav_row(
-        ui,
-        &palette,
-        Icon::House,
-        &gettext(locale, "Home"),
-        page == Page::Home,
-    )
-    .clicked()
-    {
-        app.actions.push(Action::Open(Page::Home));
-    }
     if nav_row(
         ui,
         &palette,
@@ -1272,7 +1261,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
                     name: album.name.clone(),
                     subtitle: format!("{} • {artists}", app.album_kind_label(album)),
                     grid_subtitle: artists,
-                    page: Page::Album(album.id.clone()),
+                    page: Some(Page::Album(album.id.clone())),
                     uri: album.uri.clone(),
                     round: false,
                     liked: false,
@@ -1301,7 +1290,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
                     name: artist.name.clone(),
                     subtitle: gettext(locale, "Artist").into_owned(),
                     grid_subtitle: String::new(),
-                    page: Page::Artist(artist.id.clone()),
+                    page: Some(Page::Artist(artist.id.clone())),
                     uri: artist.uri.clone(),
                     round: true,
                     liked: false,
@@ -1337,7 +1326,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
                     subtitle: gettext(locale, "Podcast • {publisher}")
                         .replace("{publisher}", &show.publisher),
                     grid_subtitle: show.publisher.clone(),
-                    page: Page::Show(show.id.clone()),
+                    page: Some(Page::Show(show.id.clone())),
                     uri: show.uri.clone(),
                     round: false,
                     liked: false,
@@ -1452,7 +1441,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
                 }
                 let droppable = entry.liked || entry.editable;
                 let drop_hover = drop_target == Some(index);
-                let active = entry.folder.is_none() && entry.page == current_page;
+                let active = entry.page.as_ref() == Some(&current_page);
                 // Liked Songs has no URI of its own here; Spotify plays it
                 // as the account's collection context.
                 let current = entry_is_playing_context(entry, playing_context.as_deref());
@@ -1824,7 +1813,7 @@ fn library_grid(
                 ui.scope_builder(
                     egui::UiBuilder::new().scope_id(grid_id.with(entry_id)),
                     |ui| {
-                        let active = entry.folder.is_none() && entry.page == current_page;
+                        let active = entry.page.as_ref() == Some(&current_page);
                         let playing_here =
                             entry_is_playing_context(entry, playing_context.as_deref());
                         let playing = context_playing && playing_here;

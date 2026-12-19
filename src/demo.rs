@@ -1086,7 +1086,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
             }
             "soloist-settled" => app.soloist_settled = true,
             "soloist-optional" => app.soloist_setup_optional = true,
-            "soloist-home" => app.open(Page::Home),
+            "soloist-search" => app.open(Page::Search),
             // Past the waits that change what a step says.
             "soloist-slow" => {
                 let long_ago = std::time::Duration::from_secs(120);
@@ -1988,30 +1988,21 @@ mod tests {
     }
 
     #[test]
-    fn home_search_is_clickable_in_both_themes_and_window_sizes() {
+    fn sidebar_search_opens_search_in_both_themes_and_window_sizes() {
         for (width, height) in [(760.0, 600.0), (1280.0, 800.0)] {
             for palette in [
                 crate::theme::Palette::light(),
                 crate::theme::Palette::dark(),
             ] {
-                let (ctx, mut app) = accessible_app("local-home");
+                let (ctx, mut app) = accessible_app("sidebar-search");
                 app.palette = palette;
-                app.open(Page::Home);
+                app.open(Page::LikedSongs);
                 let size = egui::vec2(width, height);
-                let view = crate::ui::home::show;
+                let view = App::frame_ui;
                 view_frame_sized(&ctx, &mut app, vec![], view, size);
                 let text = view_frame_sized(&ctx, &mut app, vec![], view, size);
                 let button = text.iter().find(|(text, _)| text == "Search").unwrap().1;
-                assert!(button.right() <= width);
-                for removed in [
-                    "New releases",
-                    "Made for you",
-                    "Your top songs",
-                    "Recently played",
-                ] {
-                    assert!(!text.iter().any(|(text, _)| text == removed));
-                }
-                app.actions.clear();
+                assert!(!text.iter().any(|(label, _)| label == "Home"));
                 view_frame_sized(
                     &ctx,
                     &mut app,
@@ -2019,7 +2010,7 @@ mod tests {
                     view,
                     size,
                 );
-                assert!(matches!(app.actions.as_slice(), [Action::FocusSearch]));
+                assert_eq!(app.page(), &Page::Search);
                 app.backend.shutdown();
             }
         }
@@ -2613,8 +2604,13 @@ mod tests {
             app.locale = locale;
             accessible_frame(&ctx, &mut app, vec![]);
             let tree = accessible_frame(&ctx, &mut app, vec![]);
-            let home = accessible_node(&tree, &gettext(locale, "Home"), Role::Button);
             let search = accessible_node(&tree, &gettext(locale, "Search"), Role::Button);
+            let hide_sidebar = if cfg!(target_os = "macos") {
+                gettext(locale, "Hide sidebar (Cmd+B)")
+            } else {
+                gettext(locale, "Hide sidebar (Ctrl+B)")
+            };
+            let hide_sidebar = accessible_node(&tree, &hide_sidebar, Role::Button);
             accessible_node(&tree, &gettext(locale, "Create a playlist"), Role::Button);
             accessible_node(&tree, &gettext(locale, "Albums"), Role::Button);
             accessible_node(&tree, &gettext(locale, "Artists"), Role::Button);
@@ -2622,14 +2618,17 @@ mod tests {
             accessible_frame(
                 &ctx,
                 &mut app,
-                vec![accessible_action(home, AccessibleAction::Focus, None)],
+                vec![accessible_action(search, AccessibleAction::Focus, None)],
             );
             let tree = accessible_frame(
                 &ctx,
                 &mut app,
                 vec![keyboard(egui::Key::Tab, egui::Modifiers::NONE)],
             );
-            assert_eq!(tree.focus, search, "Tab order must survive translation");
+            assert_eq!(
+                tree.focus, hide_sidebar,
+                "Tab order must survive translation"
+            );
             accessible_frame(
                 &ctx,
                 &mut app,
@@ -3937,7 +3936,7 @@ mod tests {
     #[test]
     fn cmd_f_selects_the_search_query() {
         let (ctx, mut app) = accessible_app("search-select-on-focus");
-        app.open(Page::Home);
+        app.open(Page::LikedSongs);
         let id = egui::Id::unique("global-search");
         let press_cmd_f = || {
             vec![egui::Event::Key {
@@ -4023,7 +4022,7 @@ mod tests {
     fn clearing_the_global_search_stays_on_the_current_page() {
         use egui::accesskit::{Action as AccessibleAction, Role};
         let (ctx, mut app) = accessible_app("global-search-clear");
-        app.open(Page::Home);
+        app.open(Page::LikedSongs);
         accessible_frame(&ctx, &mut app, vec![]);
         let tree = accessible_frame(&ctx, &mut app, vec![]);
         assert!(!app.search.query.is_empty());
@@ -4047,7 +4046,7 @@ mod tests {
         }
         assert!(app.search.query.is_empty());
         assert!(
-            matches!(app.page(), Page::Home),
+            matches!(app.page(), Page::LikedSongs),
             "clearing must not open the search page"
         );
         assert!(
@@ -4176,7 +4175,7 @@ mod tests {
         accessible_frame(&ctx, &mut app, vec![egui::Event::Text("theme".into())]);
         assert_eq!(settings_filter(&ctx), "theme");
         // ...leave Settings...
-        app.open(Page::Home);
+        app.open(Page::Search);
         accessible_frame(&ctx, &mut app, vec![]);
         // ...and enter Personal App setup, which must reveal and focus
         // the Client ID field instead of landing on a filtered-out row.
@@ -7097,7 +7096,7 @@ mod tests {
         crate::ui::settings::clear_search(&ctx);
         accessible_frame(&ctx, &mut app, vec![]);
         let tree = accessible_frame(&ctx, &mut app, vec![]);
-        accessible_node(&tree, &gettext(Locale::Spanish, "Home"), Role::Button);
+        accessible_node(&tree, &gettext(Locale::Spanish, "Search"), Role::Button);
         let id = accessible_node(&tree, &gettext(Locale::Spanish, "Language"), Role::ComboBox);
         let node = &tree
             .nodes
@@ -7111,7 +7110,7 @@ mod tests {
         assert_eq!(app.settings.language, LanguageChoice::System);
         assert_eq!(app.locale, Locale::English, "tests read an English system");
         let tree = accessible_frame(&ctx, &mut app, vec![]);
-        accessible_node(&tree, "Home", Role::Button);
+        accessible_node(&tree, "Search", Role::Button);
         app.backend.shutdown();
     }
 
@@ -9550,7 +9549,7 @@ mod tests {
         let (ctx, mut app) = accessible_app("soloist-verifying");
         app.backend.set_offline(true);
         apply_flags(&mut app, None, Some("soloist-verifying"));
-        app.open(Page::Home);
+        app.open(Page::Search);
         accessible_frame(&ctx, &mut app, vec![]);
         let tree = accessible_frame(&ctx, &mut app, vec![]);
         let texts = view_frame_sized(
@@ -9827,11 +9826,11 @@ mod tests {
         use egui::accesskit::{Action as AccessibleAction, Role};
         let (ctx, mut app) = accessible_app("soloist-stopped-banner");
         app.backend.set_offline(true);
-        apply_flags(&mut app, None, Some("soloist-error,soloist-home"));
+        apply_flags(&mut app, None, Some("soloist-error,soloist-search"));
         accessible_frame(&ctx, &mut app, vec![]);
         let tree = accessible_frame(&ctx, &mut app, vec![]);
         assert_eq!(app.soloist_view(), crate::app::SoloistView::App);
-        accessible_node(&tree, "Home", Role::Button);
+        accessible_node(&tree, "Search", Role::Button);
         accessible_node(&tree, "Use the built-in player", Role::Button);
         assert!(
             !tree
@@ -9858,7 +9857,7 @@ mod tests {
     fn a_reconnecting_soloist_asks_for_nothing() {
         let (ctx, mut app) = accessible_app("soloist-reconnecting-banner");
         app.backend.set_offline(true);
-        apply_flags(&mut app, None, Some("soloist-reconnecting,soloist-home"));
+        apply_flags(&mut app, None, Some("soloist-reconnecting,soloist-search"));
         accessible_frame(&ctx, &mut app, vec![]);
         let tree = accessible_frame(&ctx, &mut app, vec![]);
         assert!(
@@ -10001,7 +10000,6 @@ mod tests {
         app.reveal_theme_changes = false;
 
         let pages = [
-            Page::Home,
             Page::TopSongs,
             Page::Search,
             Page::LikedSongs,
@@ -10078,7 +10076,7 @@ mod tests {
         }
         app.settings.theme = crate::settings::ThemeChoice::Light;
         app.actions.push(Action::SettingsChanged);
-        app.open(Page::Home);
+        app.open(Page::Search);
         for _ in 0..3 {
             frame(&ctx, &mut app);
         }

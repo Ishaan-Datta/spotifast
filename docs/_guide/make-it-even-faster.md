@@ -29,7 +29,7 @@ yours alone. If you register several, they share your account's allowance, follo
 When it runs out for a while, Spotify asks Spotifast to wait. The top bar
 shows a spinner while you wait; hover over it to see whether Spotifast is
 updating your library, checking for updates, or waiting for Spotify. Your
-playlists and Home show what they showed last time until the update arrives.
+playlists keep their last saved view until the update arrives.
 
 Setting up playback on this computer spends less of that allowance. Spotifast
 then reads your playlist list, other people's playlists, popular songs and

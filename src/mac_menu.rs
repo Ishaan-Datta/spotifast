@@ -13,7 +13,6 @@ pub enum MenuCommand {
     VolumeUp,
     VolumeDown,
     ToggleMute,
-    Home,
     Search,
     LikedSongs,
     Sidebar,
@@ -206,11 +205,6 @@ mod mac_impl {
             #[unsafe(method(toggleMute:))]
             fn toggle_mute(&self, _sender: &NSObject) {
                 push_command(MenuCommand::ToggleMute);
-            }
-
-            #[unsafe(method(openHome:))]
-            fn open_home(&self, _sender: &NSObject) {
-                push_command(MenuCommand::Home);
             }
 
             #[unsafe(method(focusSearch:))]
@@ -617,14 +611,6 @@ mod mac_impl {
             Some(target),
         ));
         view_menu.addItem(&NSMenuItem::separatorItem(mtm));
-        view_menu.addItem(&create_item(
-            mtm,
-            ns_string!("Home"),
-            Some(sel!(openHome:)),
-            ns_string!("H"),
-            Some(NSEventModifierFlags::Command | NSEventModifierFlags::Shift),
-            Some(target),
-        ));
         view_menu.addItem(&create_item(
             mtm,
             ns_string!("Search"),

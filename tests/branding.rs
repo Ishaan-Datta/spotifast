@@ -60,6 +60,8 @@ fn no_file_carries_the_old_name() {
         ".git",
         ".claude",
         ".cache",
+        // direnv can link to dependency sources outside the repository.
+        ".direnv",
         "dist",
     ];
     let mut found = Vec::new();

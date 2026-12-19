@@ -196,8 +196,8 @@ visible and every two minutes while hidden with no known remote playback.
 Open the device picker and choose **Refresh playback** for an immediate
 check, or **Refresh devices** to update the device list.
 
-Home is a local starting page. Use **Search** to find music or open
-a playlist from the library sidebar. Home adds no background shelf requests.
+Spotifast opens to **Search** on a fresh start and restores supported pages
+from the last session. Open playlists from the library sidebar.
 Normal logs include Web API attempts, per-endpoint counts, and Spotify's
 retry times. See [Troubleshooting](https://spotifast.rocks/troubleshooting/#rate-limits).
 

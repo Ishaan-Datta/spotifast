@@ -38,7 +38,7 @@ current release.
 
 [Settings & Files](/settings-and-files/) lists every location and what is safe
 to delete. **Sign out** in Settings removes the stored credentials and the
-cached library metadata: playlists, Home and Liked Songs.
+cached library metadata for playlists, top-track previews, and Liked Songs.
 
 ## What is sent, and to whom
 

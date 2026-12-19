@@ -10,7 +10,7 @@ seo:
   share_description: A lightweight Spotify client for Linux, macOS and Windows, with an equalizer, Winamp skins and MilkDrop.
   image:
     path: /assets/images/social-card.png
-    alt: "Spotifast: Spotify, native and fast. A desktop app with an equalizer, Winamp skins and MilkDrop, with the Spotifast window below showing its Home page."
+    alt: "Spotifast: Spotify, native and fast. A desktop app with an equalizer, Winamp skins and MilkDrop, with a Spotifast window below."
     width: 1200
     height: 630
 permalink: /

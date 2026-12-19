@@ -266,10 +266,10 @@ mod tests {
 
     #[test]
     fn missing_messages_use_the_english_source() {
-        assert_eq!(gettext(Locale::German, "Home"), "Start");
+        assert_eq!(gettext(Locale::German, "Search"), "Suche");
         let missing = "Not translated yet";
         assert_eq!(gettext(Locale::German, missing), missing);
-        assert_eq!(gettext(Locale::English, "Home"), "Home");
+        assert_eq!(gettext(Locale::English, "Search"), "Search");
         assert_eq!(Locale::default(), Locale::English);
     }
 

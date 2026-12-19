@@ -24,10 +24,11 @@ on **Middle-click autoscroll** under **Settings > Appearance**. It is off by
 default, because Linux desktops usually paste the primary selection on middle
 click. macOS retains its existing middle-click behavior.
 
-## Home
+## Search and library
 
-Choose **Search** on Home to focus the search field, or open a playlist from
-the library sidebar. The library also opens your saved podcasts and episodes.
+Search is the default page. Choose **Search** in the sidebar or press
+`Ctrl+F` (`Cmd+F` on Mac) to focus the search field. The library opens
+your playlists, saved podcasts, and episodes.
 
 ## Hiding songs in Spotify playlists
 
@@ -288,7 +289,7 @@ Winamp skins do not yet have equivalent accessibility coverage.
 | `Alt+←` / `Alt+→` | Back or forward |
 | `Page Up` / `Page Down` | Scroll the main page one page |
 | `Home` / `End` | Top or bottom of the main page |
-| `Ctrl+H` / `Ctrl+L` | Home / Liked Songs |
+| `Ctrl+L` | Liked Songs |
 | `Ctrl+Shift+A` / `Ctrl+Shift+B` | Playing artist / album |
 | `Ctrl+A` | Select every song in a playlist, album or Liked Songs |
 | `Ctrl+C` / `Ctrl+V` | Copy the selected songs' links / add copied song links to your playlist |

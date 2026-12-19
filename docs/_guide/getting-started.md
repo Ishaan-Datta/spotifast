@@ -103,7 +103,7 @@ You can rename it in Settings.
 - **Common actions have shortcuts.** Space plays and pauses, Ctrl+F or `/`
   searches, and `Q` opens the queue. Ctrl+/ shows the full list.
 - **Right-click for more actions.** Right-click a song, playlist, album,
-  artist, or podcast to see its menu. These menus are available in Home,
+  artist, or podcast to see its menu. These menus are available in
   Search, Library, and artist pages. Your own playlists include **Edit details**
   and **Delete**. Opening a menu does not start playback.
   In **Add to playlist**, type a playlist name to find it, or choose

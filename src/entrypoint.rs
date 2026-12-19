@@ -44,7 +44,7 @@ struct Cli {
     #[arg(long, requires = "demo")]
     demo_data: Option<std::path::PathBuf>,
 
-    /// Page to open in demo mode, e.g. `home`, `playlist:pl1`, `artist:art0`.
+    /// Page to open in demo mode, e.g. `search`, `playlist:pl1`, `artist:art0`.
     #[cfg(feature = "demo")]
     #[arg(long)]
     demo_page: Option<String>,

@@ -81,17 +81,6 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         // menu, which winit does not install, and the mini player has no
         // title bar for the system to close it by.
         key(Modifiers::COMMAND, Key::W, Action::CloseWindow);
-        // winit installs its own macOS app menu, whose Hide item owns Cmd+H
-        // before the window is offered the key.
-        if cfg!(target_os = "macos") {
-            key(
-                Modifiers::COMMAND | Modifiers::SHIFT,
-                Key::H,
-                Action::Open(Page::Home),
-            );
-        } else {
-            key(Modifiers::COMMAND, Key::H, Action::Open(Page::Home));
-        }
         key(Modifiers::COMMAND, Key::L, Action::Open(Page::LikedSongs));
         // Cmd+M minimises on macOS.
         if cfg!(target_os = "macos") {
@@ -368,10 +357,6 @@ pub fn shortcuts(locale: Locale) -> Vec<(Cow<'static, str>, Cow<'static, str>)> 
             gettext(locale, "Top or bottom of the page"),
         ),
         (
-            keys(platform_shortcut("Ctrl+H", "Cmd+Shift+H")),
-            gettext(locale, "Home"),
-        ),
-        (
             keys(platform_shortcut("Ctrl+L", "Cmd+L")),
             gettext(locale, "Liked Songs"),
         ),
@@ -491,7 +476,7 @@ mod tests {
                         )
                         .clicked()
                     {
-                        app.actions.push(Action::Open(Page::Home));
+                        app.actions.push(Action::Open(Page::Search));
                     }
                 },
             );
@@ -583,7 +568,7 @@ mod tests {
         );
         assert_eq!(
             frame(&mut app, &mut text, press(Key::Enter, Modifiers::NONE)),
-            format!("{:?}", [Action::Open(Page::Home)]),
+            format!("{:?}", [Action::Open(Page::Search)]),
             "Enter still activates the focused row"
         );
         assert_eq!(
@@ -673,10 +658,8 @@ mod tests {
                 .unwrap()
         };
         if cfg!(target_os = "macos") {
-            assert_eq!(label("Home"), "Cmd+Shift+H");
             assert_eq!(label("Mini player"), "Cmd+Shift+M");
         } else {
-            assert_eq!(label("Home"), "Ctrl+H");
             assert_eq!(label("Mini player"), "Ctrl+M");
         }
     }
