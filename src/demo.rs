@@ -2161,6 +2161,134 @@ mod tests {
     }
 
     #[test]
+    fn artist_popular_and_liked_rows_support_multi_selection_with_separate_anchors() {
+        use egui::accesskit::{Role, Toggled};
+
+        let (ctx, mut app) = accessible_app("artist-song-selection");
+        let artist_page = Page::Artist("art0".into());
+        let popular: Vec<_> = (0..3).map(track).collect();
+        let liked: Vec<_> = (3..6)
+            .map(|index| Track {
+                artists: vec![artist_ref(0)],
+                ..track(index)
+            })
+            .collect();
+        app.artist_pages.get_mut("art0").unwrap().top_tracks = Loadable::Loaded(popular.clone());
+        app.library.liked.absorb(
+            0,
+            ApiPage::whole(
+                liked
+                    .iter()
+                    .cloned()
+                    .map(|track| SavedTrack {
+                        track,
+                        added_at: None,
+                    })
+                    .collect(),
+            ),
+        );
+        app.open(artist_page.clone());
+        accessible_frame_height(&ctx, &mut app, vec![], 1400.0);
+        let tree = accessible_frame_height(&ctx, &mut app, vec![], 1400.0);
+        let label = |track: &Track| {
+            crate::ui::widgets::row_label(
+                crate::i18n::Locale::English,
+                &PlayableItem::Track(track.clone()),
+            )
+        };
+        let row = |track: &Track| {
+            let id = accessible_node(&tree, &label(track), Role::Button);
+            let bounds = tree
+                .nodes
+                .iter()
+                .find(|(node, _)| *node == id)
+                .unwrap()
+                .1
+                .bounds()
+                .unwrap();
+            egui::pos2(bounds.x0 as f32 + 130.0, bounds.y0 as f32 + 8.0)
+        };
+        let mut click = |track: &Track, modifiers, expected: &[usize]| {
+            let mut events = pointer_click(row(track), egui::PointerButton::Primary);
+            for event in &mut events {
+                if let egui::Event::PointerButton {
+                    modifiers: keys, ..
+                } = event
+                {
+                    *keys = modifiers;
+                }
+            }
+            events.insert(0, egui::Event::ModifiersChanged(modifiers));
+            accessible_frame_height(&ctx, &mut app, events, 1400.0);
+            assert_eq!(
+                app.picked_rows(&artist_page)
+                    .unwrap()
+                    .iter()
+                    .copied()
+                    .collect::<Vec<_>>(),
+                expected,
+            );
+        };
+        let toggle = egui::Modifiers {
+            command: true,
+            mac_cmd: cfg!(target_os = "macos"),
+            ctrl: !cfg!(target_os = "macos"),
+            ..Default::default()
+        };
+        click(&popular[0], egui::Modifiers::NONE, &[0]);
+        click(&popular[2], egui::Modifiers::SHIFT, &[0, 1, 2]);
+        click(&popular[1], toggle, &[0, 2]);
+        click(&liked[2], egui::Modifiers::SHIFT, &[2]);
+        click(&liked[0], toggle, &[0, 2]);
+        click(&liked[2], egui::Modifiers::SHIFT, &[0, 1, 2]);
+        let tree = accessible_frame_height(&ctx, &mut app, vec![], 1400.0);
+        for (tracks, selected) in [(popular, Toggled::False), (liked, Toggled::True)] {
+            for track in &tracks {
+                let id = accessible_node(&tree, &label(track), Role::Button);
+                let node = &tree.nodes.iter().find(|(node, _)| *node == id).unwrap().1;
+                assert_eq!(node.toggled(), Some(selected));
+            }
+        }
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn artist_likes_use_a_complete_cache_when_the_library_refresh_fails() {
+        use egui::accesskit::Role;
+
+        let (ctx, mut app) = accessible_app("artist-liked-refresh-error");
+        let track = track(0);
+        let saved = SavedTrack {
+            track: track.clone(),
+            added_at: None,
+        };
+        app.library.liked.absorb(0, ApiPage::whole(vec![saved]));
+        app.library.liked.fail("Spotify gateway error".into());
+        app.open(Page::Artist("art0".into()));
+        // Keep the fixture's liked row distinct from its Popular rows.
+        app.artist_pages.get_mut("art0").unwrap().top_tracks = Loadable::Loaded(vec![]);
+        accessible_frame_height(&ctx, &mut app, vec![], 1400.0);
+        let tree = accessible_frame_height(&ctx, &mut app, vec![], 1400.0);
+        let label = crate::ui::widgets::row_label(
+            crate::i18n::Locale::English,
+            &PlayableItem::Track(track),
+        );
+        accessible_node(&tree, &label, Role::Button);
+        assert!(
+            !tree
+                .nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some("Retry"))
+        );
+
+        app.library.liked.next_offset = Some(1);
+        let tree = accessible_frame_height(&ctx, &mut app, vec![], 1400.0);
+        accessible_node(&tree, &label, Role::Button);
+        accessible_node(&tree, "Retry", Role::Button);
+        app.backend.shutdown();
+    }
+
+    #[test]
     fn artist_upcoming_card_opens_countdown_without_saving_or_playing() {
         let (ctx, mut app) = accessible_app("artist-upcoming");
         let uri = "spotify:prerelease:08LfxqlFRyEpd5h32mB8ho";

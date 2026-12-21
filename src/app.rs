@@ -13064,6 +13064,16 @@ impl App {
             Action::LoadMore(page) => self.load_more(page),
             Action::LoadWindow { page, position } => self.load_window(page, position),
             Action::RetryWindow(page) => self.retry_window(page),
+            Action::PickTrackRow {
+                page,
+                view,
+                row,
+                kind,
+                len,
+            } => {
+                self.pick_row(&page, &view, row, kind, len);
+                ctx.request_repaint();
+            }
             Action::LoadMoreRecents => self.load_more_recents(),
             Action::ReloadRecents => self.reload_recents(),
             Action::SetQueueTab(tab) => {

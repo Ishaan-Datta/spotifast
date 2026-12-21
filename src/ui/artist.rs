@@ -45,43 +45,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, id: &str) {
                     let context = RowContext::Uris(Arc::clone(&uris));
                     let items: Vec<PlayableItem> =
                         tracks.iter().cloned().map(PlayableItem::Track).collect();
-                    let limit = if page.show_all_top { items.len() } else { 5 };
-                    let show_plays = app.has_play_counts(&artist.uri);
-                    let render_top = |ui: &mut egui::Ui, app: &mut App| {
-                        for (index, item) in items.iter().take(limit).enumerate() {
-                            widgets::track_row(
-                                ui,
-                                app,
-                                TrackRow {
-                                    index,
-                                    number: Some(index + 1),
-                                    item,
-                                    context: &context,
-                                    show_cover: !app.settings.tracklist_compact,
-                                    show_album: false,
-                                    added_at: None,
-                                    added_by: None,
-                                    show_added_by: false,
-                                    show_plays,
-                                    compact: false,
-                                    thin: app.settings.tracklist_compact,
-                                    shift: 0.0,
-                                    picked: false,
-                                    picked_songs: &[],
-                                    picked_positions: &[],
-                                    position: None,
-                                },
-                            );
-                        }
-                    };
-                    if !app.network_reachable {
-                        ui.add_enabled_ui(false, |ui| {
-                            ui.multiply_opacity(0.55);
-                            render_top(ui, app);
-                        });
+                    let visible = &items[..if page.show_all_top {
+                        items.len()
                     } else {
-                        render_top(ui, app);
-                    }
+                        items.len().min(5)
+                    }];
+                    let order = egui::IdSalt::new(&uris[..visible.len()]);
+                    let show_plays = app.has_play_counts(&artist.uri);
+                    song_rows(app, ui, id, visible, &context, order.value(), show_plays);
                     if items.len() > 5 {
                         ui.add_space(6.0);
                         if theme::soft_button(
@@ -373,7 +344,7 @@ fn sync_liked_tracks(liked: &PagedList<SavedTrack>, page: &mut ArtistPage, id: &
         return;
     }
     let uri = format!("spotify:artist:{id}");
-    page.liked_tracks = liked
+    let tracks: Vec<_> = liked
         .items
         .iter()
         .filter(|saved| {
@@ -384,6 +355,16 @@ fn sync_liked_tracks(liked: &PagedList<SavedTrack>, page: &mut ArtistPage, id: &
         })
         .map(|saved| PlayableItem::Track(saved.track.clone()))
         .collect();
+    // Additional saved-track pages can append rows while a selection is active.
+    if tracks.len() < page.liked_tracks.len()
+        || tracks
+            .iter()
+            .zip(&page.liked_tracks)
+            .any(|(new, old)| new.uri() != old.uri())
+    {
+        page.liked_order = page.liked_order.wrapping_add(1);
+    }
+    page.liked_tracks = tracks;
     page.liked_revision = Some(liked.revision);
 }
 
@@ -395,8 +376,10 @@ fn liked_songs(app: &mut App, ui: &mut egui::Ui, id: &str, page: &ArtistPage) {
     };
     let tracks = &page.liked_tracks;
     let liked = &app.library.liked;
-    let error = liked.error.clone().filter(|_| !liked.loading);
-    let loading = app.network_reachable && !app.offline && error.is_none() && !liked.is_complete();
+    // A failed background refresh leaves a complete cached library usable.
+    let incomplete = !liked.is_complete();
+    let error = liked.error.clone().filter(|_| incomplete && !liked.loading);
+    let loading = app.network_reachable && !app.offline && error.is_none() && incomplete;
     if tracks.is_empty() && !loading && error.is_none() {
         return;
     }
@@ -416,38 +399,16 @@ fn liked_songs(app: &mut App, ui: &mut egui::Ui, id: &str, page: &ArtistPage) {
     ui.push_id("artist-liked-songs", |ui| {
         theme::section_title(ui, &palette, &gettext(locale, "Liked Songs"));
         ui.add_space(4.0);
-        ui.add_enabled_ui(app.network_reachable, |ui| {
-            if !ui.is_enabled() {
-                ui.multiply_opacity(0.55);
-            }
-            let mut index = 0;
-            for (shown, item) in tracks.iter().take(limit).enumerate() {
-                widgets::track_row(
-                    ui,
-                    app,
-                    TrackRow {
-                        index,
-                        number: Some(shown + 1),
-                        item,
-                        context: &context,
-                        show_cover: !app.settings.tracklist_compact,
-                        show_album: true,
-                        added_at: None,
-                        added_by: None,
-                        show_added_by: false,
-                        show_plays: false,
-                        compact: false,
-                        thin: app.settings.tracklist_compact,
-                        shift: 0.0,
-                        picked: false,
-                        picked_songs: &[],
-                        picked_positions: &[],
-                        position: None,
-                    },
-                );
-                index += usize::from(app.row_playable(item));
-            }
-        });
+        let order = egui::IdSalt::new((page.liked_order, limit));
+        song_rows(
+            app,
+            ui,
+            id,
+            &tracks[..tracks.len().min(limit)],
+            &context,
+            order.value(),
+            false,
+        );
         if loading {
             widgets::loading_row(ui, &palette, locale);
         } else if let Some(error) = error {
@@ -468,6 +429,85 @@ fn liked_songs(app: &mut App, ui: &mut egui::Ui, id: &str, page: &ArtistPage) {
         }
         ui.add_space(20.0);
     });
+}
+
+fn song_rows(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    id: &str,
+    items: &[PlayableItem],
+    context: &RowContext,
+    order: u64,
+    show_plays: bool,
+) {
+    let liked = matches!(context, RowContext::View { .. });
+    let section = if liked { "liked:" } else { "popular:" };
+    let view = format!("{section}{order}");
+    let page = Page::Artist(id.to_string());
+    if app
+        .selection
+        .as_ref()
+        .is_some_and(|(owner, seen, _)| owner == &page && seen.starts_with(section))
+    {
+        app.keep_picked_rows_for(&page, &view);
+    }
+    let picked = app.selection.as_ref().and_then(|(owner, seen, picked)| {
+        (owner == &page && seen == &view).then(|| picked.rows.clone())
+    });
+    let picked_songs: Vec<_> = picked
+        .iter()
+        .flatten()
+        .filter_map(|&row| items.get(row))
+        .filter(|item| !item.uri().is_empty())
+        .cloned()
+        .collect();
+    let pick = ui
+        .add_enabled_ui(app.network_reachable, |ui| {
+            if !ui.is_enabled() {
+                ui.multiply_opacity(0.55);
+            }
+            let mut index = 0;
+            let mut pick = None;
+            for (row, item) in items.iter().enumerate() {
+                if let Some(kind) = widgets::track_row(
+                    ui,
+                    app,
+                    TrackRow {
+                        index,
+                        number: Some(row + 1),
+                        item,
+                        context,
+                        show_cover: !app.settings.tracklist_compact,
+                        show_album: liked,
+                        added_at: None,
+                        added_by: None,
+                        show_added_by: false,
+                        show_plays,
+                        compact: false,
+                        thin: app.settings.tracklist_compact,
+                        shift: 0.0,
+                        picked: picked.as_ref().is_some_and(|picked| picked.contains(&row)),
+                        picked_songs: &picked_songs,
+                        picked_positions: &[],
+                        position: None,
+                    },
+                ) {
+                    pick = Some((row, kind));
+                }
+                index += usize::from(!liked || app.row_playable(item));
+            }
+            pick
+        })
+        .inner;
+    if let Some((row, kind)) = pick {
+        app.actions.push(Action::PickTrackRow {
+            page,
+            view,
+            row,
+            kind,
+            len: items.len(),
+        });
+    }
 }
 
 fn upcoming_release(

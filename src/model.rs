@@ -934,6 +934,7 @@ pub struct ArtistPage {
     pub filter: DiscographyFilter,
     pub show_all_top: bool,
     pub(crate) liked_revision: Option<u64>,
+    pub(crate) liked_order: u64,
     pub(crate) liked_tracks: Vec<PlayableItem>,
     pub(crate) liked_limit: usize,
 }
@@ -1310,6 +1311,13 @@ pub enum Action {
         position: u32,
     },
     RetryWindow(Page),
+    PickTrackRow {
+        page: Page,
+        view: String,
+        row: usize,
+        kind: RowPick,
+        len: usize,
+    },
     LoadMoreRecents,
     ReloadRecents,
     SetQueueTab(QueueTab),

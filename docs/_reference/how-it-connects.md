@@ -184,7 +184,8 @@ The **Liked Songs** section on artist pages uses the account's saved-track
 cache. While an artist page is visible, Spotifast reads missing Liked Songs
 pages one at a time through the existing Web API grant. The section uses the
 same like and unlike updates as the library. A failed page pauses loading
-until you retry.
+until you retry. When the cache already contains the complete library, artist
+pages keep showing its matches if a background refresh fails.
 
 Since 0.8.0, explicitly sorting a Library section loads its remaining
 pages through the existing Web API grant, one at a time, while loaded entries
