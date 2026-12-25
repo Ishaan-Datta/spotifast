@@ -347,18 +347,6 @@ pub struct Settings {
     /// macOS: keep Spotifast in the Dock and Cmd-Tab. Off makes it a
     /// menu-bar app, whose menu-bar icon is the way back (#837).
     pub mac_show_in_dock: bool,
-    /// Ask GitHub once a day whether a newer release exists.
-    pub check_for_updates: bool,
-    /// A newer release on the same major version downloads in the
-    /// background and installs at the next start (fastframe-update's
-    /// `policy`). Replaces `download_updates_automatically`, which only
-    /// downloaded and was off by default; that key is no longer read, so
-    /// every copy starts with this on.
-    pub update_automatically: bool,
-    /// The newest version that ran on this computer, so a person who went
-    /// back to an older one is not updated past it on its own.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub newest_run: Option<String>,
     /// Context URIs and the local Liked Songs key, in pin order.
     pub pinned_contexts: Vec<String>,
     /// Older settings keep Liked Songs first until it is moved or unpinned.
@@ -481,9 +469,6 @@ impl Default for Settings {
             tray_icon: TrayIcon::Colour,
             mac_notch_widget: false,
             mac_show_in_dock: true,
-            check_for_updates: true,
-            update_automatically: true,
-            newest_run: None,
             pinned_contexts: Vec::new(),
             liked_songs_pinned: true,
             sidebar_order: Vec::new(),
@@ -1199,6 +1184,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(settings.volume, 12345);
         assert!(!settings.home.made_for_you.visible);
+    }
+
+    #[test]
+    fn old_update_preferences_do_not_affect_other_settings() {
+        let settings: Settings = serde_json::from_str(
+            r#"{"check_for_updates":true,"update_automatically":true,"newest_run":"0.19.0","volume":37}"#,
+        )
+        .unwrap();
+        assert_eq!(settings.volume, 37);
+        let saved = serde_json::to_value(settings).unwrap();
+        for key in ["check_for_updates", "update_automatically", "newest_run"] {
+            assert!(saved.get(key).is_none());
+        }
     }
 
     #[test]

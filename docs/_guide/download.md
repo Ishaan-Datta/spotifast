@@ -54,9 +54,8 @@ may still warn while the publisher builds reputation.
 
 ## If the installer doesn't work
 
-These install one release by hand. Most don't update with your system:
-Spotifast's update button shows the command when a new version is out. Every
-file is listed with its SHA-256 in the [download checksums]({{ base }}/checksums.txt),
+These install one release by hand. Update by installing a newer release from
+the same source. Every file is listed with its SHA-256 in the [download checksums]({{ base }}/checksums.txt),
 and the DEB and RPM packages in the [package checksums]({{ base }}/packaging-checksums.txt).
 Older versions are on the [releases page](https://github.com/crmne/spotifast/releases).
 

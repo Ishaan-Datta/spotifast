@@ -700,8 +700,6 @@ pub struct HomeData {
 pub enum BackgroundActivity {
     /// The playlist list is being read again behind what it shows.
     Library,
-    /// A check for a newer release.
-    Updates,
     /// Any other request to Spotify.
     Spotify,
 }
@@ -1359,11 +1357,6 @@ pub enum Action {
     RetryLyrics,
     ToggleDevicesPopup,
     SetRemotePlayback(bool),
-    /// Ask GitHub for the latest release and report the result to the user.
-    CheckForUpdates,
-    ShowUpdate,
-    DownloadUpdate,
-    InstallUpdate,
     SettingsChanged,
     SetTheme(crate::settings::ThemeChoice),
     /// Draw the interface in this language from the next frame on.

@@ -93,6 +93,8 @@ the installer from the [Download page](https://spotifast.rocks/download/#windows
 If none of that fits, the Download page has
 [every other way to install](https://spotifast.rocks/download/#if-the-installer-doesnt-work).
 
+This fork gets updates through your package manager or by installing a newer build of the fork.
+
 ## Start listening
 
 1. Register Spotifast with Spotify, as the sign-in screen shows: in the

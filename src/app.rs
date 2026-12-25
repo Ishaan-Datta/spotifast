@@ -344,14 +344,6 @@ impl PendingPaste {
     }
 }
 
-/// An automatic update step put off on a metered connection or without
-/// internet, taken once the connection is neither.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum HeldUpdate {
-    /// Download the release.
-    Download,
-}
-
 /// How the application is being started.
 #[derive(Clone, Copy, Debug)]
 pub struct AppOptions {
@@ -968,23 +960,8 @@ pub struct App {
     pending_pastes: Vec<PendingPaste>,
     /// Sidebar folders rolled up, by their rootlist ids.
     pub collapsed_folders: Vec<String>,
-    /// A newer release than this build, once GitHub has said so.
-    pub update: Option<crate::updates::Release>,
-    last_update_check: Option<Instant>,
-    pub update_checking: bool,
-    pub show_update: bool,
-    pub update_download: crate::updates::DownloadState,
-    pub update_source: crate::updates::Source,
-    /// Whether this copy can install [`App::update`], from the check that
-    /// found it, or how it gets it instead.
-    pub update_support: Option<crate::updates::Support>,
-    pub update_restart_arguments: Vec<String>,
-    pub update_receipt: Option<fastframe_update::Receipt>,
-    held_update: Option<HeldUpdate>,
     pub(crate) audio_tap: std::sync::Arc<crate::vis::AudioTap>,
     eq: crate::eq::SharedEq,
-    #[cfg(feature = "demo")]
-    pub(crate) demo_settings_filter: Option<String>,
     /// The spectrum behind the player bar, when that is chosen.
     pub player_bar_analyser: crate::vis::WideAnalyser,
     /// The window's pixels per point when it last drew, so artwork chosen
@@ -1589,20 +1566,8 @@ impl App {
             copied_songs: Vec::new(),
             pending_pastes: Vec::new(),
             collapsed_folders: session.collapsed_folders.clone(),
-            update: None,
-            last_update_check: None,
-            update_checking: false,
-            show_update: false,
-            update_download: crate::updates::DownloadState::Idle,
-            update_source: crate::updates::Source::default(),
-            update_support: None,
-            update_restart_arguments: Vec::new(),
-            update_receipt: None,
-            held_update: None,
             audio_tap: tap,
             eq,
-            #[cfg(feature = "demo")]
-            demo_settings_filter: None,
             player_bar_analyser: crate::vis::WideAnalyser::default(),
             pixels_per_point: 1.0,
         };
@@ -2951,19 +2916,8 @@ impl App {
 
     fn handle_backend_events(&mut self, events: Vec<Event>) {
         for event in events {
-            // Offline, as in demo mode, disk-only audio clearing, colours
-            // read from cover art and local update checks still come through.
-            if self.offline
-                && !matches!(&event, Event::Accent { .. } | Event::AudioCacheCleared(_))
-                && (self.update_source.is_github()
-                    || !matches!(
-                        &event,
-                        Event::UpdateChecked { .. }
-                            | Event::UpdateSupport(_)
-                            | Event::UpdateProgress { .. }
-                            | Event::UpdateDownloaded(_)
-                            | Event::UpdateInstalling(_)
-                    ))
+            // In demo mode, still handle local cache clearing and artwork colours.
+            if self.offline && !matches!(&event, Event::Accent { .. } | Event::AudioCacheCleared(_))
             {
                 continue;
             }
@@ -3272,88 +3226,6 @@ impl App {
                 },
                 Event::WebApp { client_id } => self.web_app = client_id,
                 Event::SharedGrant(signed_in) => self.shared_grant = signed_in,
-                Event::UpdateSupport(result) => {
-                    // A release that installs on its own downloads in the
-                    // background; a new major version, the setting off or a
-                    // person who went back waits for the update window.
-                    if result.is_ok()
-                        && self.update_offer() == Some(crate::updates::Offer::Automatic)
-                        && matches!(self.update_download, crate::updates::DownloadState::Idle)
-                    {
-                        self.take_update_step(HeldUpdate::Download);
-                    }
-                    // A download the release turned out not to sign for this
-                    // copy is no failure: the window says how to update.
-                    if result.is_err()
-                        && matches!(
-                            self.update_download,
-                            crate::updates::DownloadState::Downloading { .. }
-                        )
-                    {
-                        self.update_download = crate::updates::DownloadState::Idle;
-                    }
-                    self.update_support = Some(result);
-                }
-                Event::UpdateProgress { received, total } => {
-                    self.update_download =
-                        crate::updates::DownloadState::Downloading { received, total };
-                }
-                Event::UpdateDownloaded(result) => {
-                    self.update_download = match result {
-                        Ok(prepared) => crate::updates::DownloadState::Ready(prepared),
-                        // UpdateSupport already turned it into the notice.
-                        Err(_)
-                            if matches!(
-                                self.update_download,
-                                crate::updates::DownloadState::Idle
-                            ) && matches!(self.update_support, Some(Err(_))) =>
-                        {
-                            crate::updates::DownloadState::Idle
-                        }
-                        Err(error) => crate::updates::DownloadState::Failed(error),
-                    };
-                }
-                Event::UpdateInstalling(result) => match result {
-                    Ok(()) => self.actions.push(Action::Quit),
-                    Err(error) => {
-                        self.update_download = crate::updates::DownloadState::Failed(error)
-                    }
-                },
-                Event::UpdateChecked { manual, result } => {
-                    self.update_checking = false;
-                    match result {
-                        Ok(Some(notice)) => {
-                            if manual || self.update.as_ref() != Some(&notice) {
-                                self.toast(
-                                    // Translators: {version} is a version number such as 1.4.0.
-                                    gettext(self.locale, "Spotifast {version} is available")
-                                        .replace("{version}", &notice.version.to_string()),
-                                );
-                            }
-                            // Whether it can be downloaded follows in
-                            // UpdateSupport, from the same check.
-                            self.update = Some(notice);
-                        }
-                        Ok(None) => {
-                            self.update = None;
-                            if manual {
-                                self.toast(gettext(self.locale, "Spotifast is up to date"));
-                            } else {
-                                log::debug!("this is the newest release");
-                            }
-                        }
-                        Err(error) if manual => {
-                            self.toast_error(
-                                // Translators: {error} is an error message.
-                                gettext(self.locale, "Couldn't check for updates: {error}")
-                                    .replace("{error}", &error.to_string()),
-                            );
-                        }
-                        Err(error) => {
-                            log::debug!("could not check for a newer release: {error}");
-                        }
-                    }
-                }
             }
         }
     }
@@ -4752,27 +4624,6 @@ impl App {
         }
         self.maybe_show_slow_banner(jiff::Timestamp::now());
 
-        // Not on a metered connection or without internet: the check waits
-        // for a connection that will do, and checking by hand still works.
-        if self.settings.check_for_updates
-            && !self.offline
-            && !self.downloads_wait()
-            && self
-                .last_update_check
-                .is_none_or(|at| at.elapsed() >= crate::updates::CHECK_INTERVAL)
-        {
-            self.check_for_updates(false);
-        }
-        // The step stays held while automatic updates are off, so turning
-        // them back on picks it up.
-        if !self.downloads_wait()
-            && self.update_offer() == Some(crate::updates::Offer::Automatic)
-            && matches!(self.update_download, crate::updates::DownloadState::Idle)
-            && let Some(step) = self.held_update.take()
-        {
-            self.take_update_step(step);
-        }
-
         if self.is_connected() && !self.offline {
             self.request_resume_track();
             self.ensure_resume_context_loaded();
@@ -4781,13 +4632,11 @@ impl App {
         // The spinner appears once background work outlasts the quiet
         // spell, even when nothing else repaints by then.
         if let Some(remaining) = self
-            .background_work_since()
-            .into_iter()
-            .flatten()
+            .library
+            .playlists_loading_since
             .map(|since| since.elapsed())
             .filter(|elapsed| *elapsed < BACKGROUND_QUIET)
             .map(|elapsed| BACKGROUND_QUIET - elapsed)
-            .min()
         {
             ctx.request_repaint_after(remaining);
         }
@@ -5291,7 +5140,6 @@ impl App {
                 MenuCommand::VolumeUp => (Action::VolumeBy(5), false),
                 MenuCommand::VolumeDown => (Action::VolumeBy(-5), false),
                 MenuCommand::ToggleMute => (Action::ToggleMute, false),
-                MenuCommand::CheckForUpdates => (Action::CheckForUpdates, false),
                 MenuCommand::OpenRepo => (
                     Action::OpenUrl("https://github.com/crmne/spotifast".into()),
                     false,
@@ -5882,15 +5730,6 @@ impl App {
         }
     }
 
-    /// When each kind of background work under way began: refreshing the
-    /// library, then checking for updates.
-    fn background_work_since(&self) -> [Option<Instant>; 2] {
-        [
-            self.library.playlists_loading_since,
-            self.last_update_check.filter(|_| self.update_checking),
-        ]
-    }
-
     /// What the top bar's spinner shows, once background work has gone on
     /// for a while. Refreshing the library comes first, as the work people
     /// wait on; other requests to Spotify come last.
@@ -5898,13 +5737,12 @@ impl App {
         if self.offline {
             return None;
         }
-        let long =
-            |since: Option<Instant>| since.is_some_and(|at| at.elapsed() >= BACKGROUND_QUIET);
-        let [library, updates] = self.background_work_since();
-        if long(library) {
+        if self
+            .library
+            .playlists_loading_since
+            .is_some_and(|at| at.elapsed() >= BACKGROUND_QUIET)
+        {
             Some(BackgroundActivity::Library)
-        } else if long(updates) {
-            Some(BackgroundActivity::Updates)
         } else if self.backend.activity().busy(BACKGROUND_QUIET) {
             Some(BackgroundActivity::Spotify)
         } else {
@@ -13252,45 +13090,6 @@ impl App {
                 }
             }
             Action::SetRemotePlayback(enabled) => self.set_remote_playback(enabled),
-            Action::CheckForUpdates => self.check_for_updates(true),
-            Action::ShowUpdate => {
-                self.show_update = true;
-                // The check that finds a release says whether this copy can
-                // install it; one that didn't (a demo badge) checks again.
-                if self.update_support.is_none() {
-                    self.check_for_updates(false);
-                }
-            }
-            Action::DownloadUpdate => {
-                if matches!(
-                    self.update_download,
-                    crate::updates::DownloadState::Idle | crate::updates::DownloadState::Failed(_)
-                ) && let Some(release) = self.update.clone()
-                {
-                    self.update_download = crate::updates::DownloadState::Downloading {
-                        received: 0,
-                        total: 0,
-                    };
-                    self.backend.send(Command::DownloadUpdate {
-                        release,
-                        source: self.update_source.clone(),
-                    });
-                }
-            }
-            Action::InstallUpdate => {
-                if matches!(
-                    self.update_download,
-                    crate::updates::DownloadState::Ready(_)
-                ) && let crate::updates::DownloadState::Ready(prepared) = std::mem::replace(
-                    &mut self.update_download,
-                    crate::updates::DownloadState::Installing,
-                ) {
-                    self.backend.send(Command::InstallUpdate {
-                        prepared,
-                        arguments: self.update_restart_arguments.clone(),
-                    });
-                }
-            }
             Action::SetLibraryByYou(by_you) => {
                 self.settings.library_by_you = by_you;
                 self.mark_settings_dirty();
@@ -13803,40 +13602,6 @@ impl App {
         });
     }
 
-    /// What the update helper said when it started this copy again
-    /// instead of the new version. Windows Installer can install an update
-    /// that only a restart of the computer puts in place (#1055): that is
-    /// news, not a failure, so it is shown as information.
-    pub fn report_update_failure(&mut self, error: String) {
-        if error == fastframe_update::Launch::RESTART_TO_FINISH {
-            log::info!("{error}");
-            self.toast(gettext(
-                self.locale,
-                "The update is installed. Restart your computer to finish it.",
-            ));
-        } else {
-            self.toast_error(error);
-        }
-    }
-
-    fn check_for_updates(&mut self, manual: bool) {
-        if self.update_checking
-            || (self.offline && self.update_source.is_github())
-            || !matches!(
-                self.update_download,
-                crate::updates::DownloadState::Idle | crate::updates::DownloadState::Failed(_)
-            )
-        {
-            return;
-        }
-        self.update_checking = true;
-        self.last_update_check = Some(Instant::now());
-        self.backend.send(Command::CheckForUpdates {
-            manual,
-            source: self.update_source.clone(),
-        });
-    }
-
     /// A connected Premium listener still on the shared grant from before
     /// 0.14.2, without a personal app, who could set one up, and nothing
     /// else is asking for their attention.
@@ -14157,58 +13922,9 @@ impl App {
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
     }
 
-    /// Whether the system reports the connection as metered or charged by
-    /// use, so automatic downloads wait.
+    /// Whether the system reports that the connection is metered.
     fn metered(&self) -> bool {
         self.power.conditions().metered
-    }
-
-    /// Whether automatic downloads wait: on a metered connection, or while
-    /// the system reports no way to the internet, where a download would
-    /// only fail and stop the next automatic one. That report counts only
-    /// where the app follows it (macOS): Windows's hint can say there is no
-    /// internet where Spotify and GitHub still answer.
-    fn downloads_wait(&self) -> bool {
-        let conditions = self.power.conditions();
-        conditions.metered || (self.follows_reachability && !conditions.online)
-    }
-
-    /// How the release [`App::update`] names reaches this copy, if it can
-    /// install it: on its own, or when the person asks.
-    pub fn update_offer(&self) -> Option<crate::updates::Offer> {
-        self.update.as_ref().map(|release| {
-            crate::updates::offer(
-                &release.version,
-                self.settings.update_automatically,
-                self.settings.newest_run.as_deref(),
-            )
-        })
-    }
-
-    /// Remembers the newest version that ran here, for
-    /// [`crate::updates::policy`]: a person who went back to an older
-    /// version is not updated past the one they left on its own.
-    pub fn remember_newest_run(&mut self) {
-        let newest = crate::updates::policy::newest_run(
-            crate::updates::VERSION,
-            self.settings.newest_run.as_deref(),
-        );
-        if self.settings.newest_run.as_deref() != Some(newest.as_str()) {
-            self.settings.newest_run = Some(newest);
-            self.mark_settings_dirty();
-        }
-    }
-
-    /// Takes an automatic update step now, or holds it until the connection
-    /// is neither metered nor down.
-    fn take_update_step(&mut self, step: HeldUpdate) {
-        if self.downloads_wait() {
-            self.held_update = Some(step);
-            return;
-        }
-        match step {
-            HeldUpdate::Download => self.actions.push(Action::DownloadUpdate),
-        }
     }
 
     /// Follows the desktop's wish for less motion, which egui's easing and
@@ -14349,10 +14065,8 @@ impl App {
     }
 
     /// The earliest of the timers `tick` runs on its own, rather than on a
-    /// wake of their own: saving, eviction, the update check and a planned
-    /// recheck of playback. `None` when none is waiting, so an app in the
-    /// tray sleeps until something happens. Each condition matches the one
-    /// in `tick`.
+    /// wake of their own: saving, eviction and a planned recheck of playback.
+    /// With no timer waiting, the app sleeps in the tray until woken.
     fn tick_deadline(&self) -> Option<Instant> {
         let now = Instant::now();
         let mut deadlines: Vec<Instant> = Vec::new();
@@ -14367,21 +14081,6 @@ impl App {
         }
         if self.eviction_owed {
             deadlines.push(self.last_eviction + EVICT_EVERY);
-        }
-        // A check or a download on its way wakes the app when it answers.
-        if self.settings.check_for_updates
-            && !self.offline
-            && !self.downloads_wait()
-            && !self.update_checking
-            && matches!(
-                self.update_download,
-                crate::updates::DownloadState::Idle | crate::updates::DownloadState::Failed(_)
-            )
-        {
-            deadlines.push(
-                self.last_update_check
-                    .map_or(now, |at| at + crate::updates::CHECK_INTERVAL),
-            );
         }
         if self.is_connected() && !self.offline && !self.remote_poll_pending {
             deadlines.extend(self.remote_recheck_at);
@@ -18558,24 +18257,17 @@ mod tests {
     }
 
     /// The top bar's spinner names the background work that has gone on
-    /// for a moment, the library before an update check, and none of it
-    /// while the app is offline.
+    /// for a moment, and none of it while the app is offline.
     #[test]
     fn the_spinner_names_background_work_that_outlasts_a_moment() {
         let mut app = listener_app();
         let a_while_ago = || Some(Instant::now() - BACKGROUND_QUIET);
         assert_eq!(app.background_activity(), None);
 
-        app.update_checking = true;
-        app.last_update_check = Some(Instant::now());
-        assert_eq!(app.background_activity(), None, "a fast check never shows");
-        app.last_update_check = a_while_ago();
-        assert_eq!(app.background_activity(), Some(BackgroundActivity::Updates));
-
         app.load_playlists();
         assert_eq!(
             app.background_activity(),
-            Some(BackgroundActivity::Updates),
+            None,
             "a reload that has just begun does not show yet"
         );
         app.library.playlists_loading_since = a_while_ago();
@@ -18587,7 +18279,7 @@ mod tests {
         });
         assert_eq!(
             app.background_activity(),
-            Some(BackgroundActivity::Updates),
+            None,
             "a whole list ends the library's work"
         );
 
@@ -25108,13 +24800,12 @@ mod tests {
 
     /// In the tray the app sleeps until the pass it asked for: the next
     /// progress update while music plays, or the first of the timers `tick`
-    /// runs (a save, an eviction owed, the update check), each asked for as
+    /// runs (a save or an eviction owed), each asked for as
     /// a repaint the shell honours. Nothing due means no wake at all; a
     /// timer that could not start is tried again in 4 s, never in a spin.
     #[test]
     fn the_tray_sleeps_until_its_next_timer() {
         let mut app = headless_app();
-        app.settings.check_for_updates = false;
         app.settings_dirty = false;
         app.session_dirty = false;
         app.eviction_owed = false;
@@ -25138,13 +24829,6 @@ mod tests {
         app.last_eviction = Instant::now();
         near(&app, EVICT_EVERY);
         app.eviction_owed = false;
-        app.settings.check_for_updates = true;
-        app.last_update_check = None;
-        near(&app, OVERDUE_RETRY);
-        app.update_checking = true;
-        assert_eq!(app.next_pass(), None, "a check on its way wakes the app");
-        app.update_checking = false;
-        app.settings.check_for_updates = false;
 
         app.local.track = Some(crate::player::LocalTrack {
             uri: "spotify:track:a".into(),
@@ -25163,7 +24847,6 @@ mod tests {
         let mut app = headless_app();
         let ctx = egui::Context::default();
         Resident::window_gone(&mut app);
-        app.settings.check_for_updates = false;
         app.settings_dirty = true;
         app.last_settings_save = Instant::now();
         // The first ticks settle what a new context asks for once.
@@ -27179,13 +26862,6 @@ mod tests {
         let _ = std::fs::remove_file(&file);
     }
 
-    /// Changes the conditions as the power reader would.
-    fn change_power(app: &App, change: impl FnOnce(&mut crate::power::Conditions)) {
-        let mut conditions = app.power.conditions();
-        change(&mut conditions);
-        app.power.set_conditions(conditions);
-    }
-
     /// On a metered connection the media controls go without the large
     /// cover rather than download one for every song.
     #[cfg(not(target_os = "linux"))]
@@ -27194,199 +26870,14 @@ mod tests {
         let mut app = headless_app();
         let ctx = egui::Context::default();
         let url = "https://i.scdn.co/image/metered";
-        change_power(&app, |conditions| conditions.metered = true);
+        let mut conditions = app.power.conditions();
+        conditions.metered = true;
+        app.power.set_conditions(conditions);
         assert_eq!(app.media_art_file(&ctx, url), None);
         assert!(
             app.backend.art().prefetch(&ctx, url),
             "nothing should have asked for it before"
         );
-    }
-
-    /// The daily update check waits for a connection that is not metered,
-    /// and, where the app follows the system's word on it, for the internet.
-    /// Where it does not (Windows), a "no internet" hint holds nothing back.
-    #[test]
-    fn a_metered_connection_puts_off_the_update_check() {
-        for (metered, online, follows, checked, why) in [
-            (false, true, true, true, "not checked on a free network"),
-            (true, true, false, false, "checked on a metered network"),
-            (false, false, true, false, "checked without internet"),
-            (
-                false,
-                false,
-                false,
-                true,
-                "held by a hint it does not follow",
-            ),
-        ] {
-            let mut app = headless_app();
-            app.settings.check_for_updates = true;
-            app.last_update_check = None;
-            app.follows_reachability = follows;
-            change_power(&app, |conditions| {
-                conditions.metered = metered;
-                conditions.online = online;
-            });
-            let ctx = egui::Context::default();
-            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                app.background_frame(ui.ctx());
-            });
-            output.textures_delta.clear();
-            assert_eq!(app.last_update_check.is_some(), checked, "{why}");
-        }
-    }
-
-    /// An automatic download put off on a metered connection starts once the
-    /// connection is not, rather than at the next daily check, and not while
-    /// the connection is down: a download that fails would stop the next
-    /// automatic one.
-    #[test]
-    fn an_update_held_on_a_metered_connection_downloads_when_it_is_not() {
-        use crate::updates::{DownloadState, Installation, Kind};
-        let mut app = headless_app();
-        app.settings.update_automatically = true;
-        app.settings.check_for_updates = false;
-        // Where the app follows the system's word on reaching the internet.
-        app.follows_reachability = true;
-        app.update = Some(crate::updates::Release {
-            version: "0.999.0".into(),
-            url: "https://example.invalid/release".into(),
-            published_at: None,
-        });
-        change_power(&app, |conditions| conditions.metered = true);
-        app.handle_backend_events(vec![Event::UpdateSupport(Ok(Installation {
-            executable: "/test/spotifast".into(),
-            kind: Kind::Portable,
-        }))]);
-        let ctx = egui::Context::default();
-        let pass = |app: &mut App| {
-            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                app.background_frame(ui.ctx());
-            });
-            output.textures_delta.clear();
-        };
-        pass(&mut app);
-        assert!(
-            matches!(app.update_download, DownloadState::Idle),
-            "downloaded on a metered network"
-        );
-
-        // A metered connection that drops reads as neither metered nor
-        // online: still nothing to download over.
-        change_power(&app, |conditions| {
-            conditions.metered = false;
-            conditions.online = false;
-        });
-        pass(&mut app);
-        assert!(
-            matches!(app.update_download, DownloadState::Idle),
-            "downloaded without internet"
-        );
-
-        change_power(&app, |conditions| conditions.online = true);
-        pass(&mut app);
-        assert!(matches!(
-            app.update_download,
-            DownloadState::Downloading { .. }
-        ));
-    }
-
-    /// Only a release that installs on its own downloads in the background:
-    /// not a new major version, not with Update automatically off, and not
-    /// the version a person went back from. Those wait for the window.
-    #[test]
-    fn only_a_release_that_installs_on_its_own_downloads_by_itself() {
-        use crate::updates::{DownloadState, Installation, Kind, Offer, VERSION, policy};
-        let major: u64 = VERSION.split('.').next().unwrap().parse().unwrap();
-        let next = format!("{major}.999.0");
-        let left = format!("{major}.998.0");
-        let cases = [
-            ("same major", next.clone(), true, None, true),
-            ("new major", format!("{}.0.0", major + 1), true, None, false),
-            ("switched off", next.clone(), false, None, false),
-            // Went back from `left`: it is offered, never installed on its own.
-            ("went back", left.clone(), true, Some(left.clone()), false),
-            // A release newer than the one they left is automatic again.
-            ("past it", next.clone(), true, Some(left.clone()), true),
-        ];
-        for (why, version, automatic, newest_run, downloads) in cases {
-            let mut app = headless_app();
-            app.settings.update_automatically = automatic;
-            app.settings.newest_run = newest_run;
-            app.update = Some(crate::updates::Release {
-                version,
-                url: "https://example.invalid/release".into(),
-                published_at: None,
-            });
-            app.handle_backend_events(vec![Event::UpdateSupport(Ok(Installation {
-                executable: "/test/spotifast".into(),
-                kind: Kind::Portable,
-            }))]);
-            app.apply_actions(&egui::Context::default());
-            assert_eq!(
-                matches!(app.update_download, DownloadState::Downloading { .. }),
-                downloads,
-                "{why}"
-            );
-            assert_eq!(
-                app.update_offer() == Some(Offer::Automatic),
-                downloads,
-                "{why}"
-            );
-        }
-        // The newest version that ran only moves forward.
-        let mut app = headless_app();
-        app.settings.newest_run = Some(format!("{major}.998.0"));
-        app.remember_newest_run();
-        assert_eq!(
-            app.settings.newest_run,
-            Some(policy::newest_run(VERSION, Some(&left)))
-        );
-        app.settings.newest_run = Some("0.0.1".into());
-        app.remember_newest_run();
-        assert_eq!(app.settings.newest_run.as_deref(), Some(VERSION));
-    }
-
-    /// A step held while automatic downloads are off waits for them to be
-    /// turned back on, rather than being dropped when the network comes back.
-    #[test]
-    fn a_held_update_waits_for_automatic_downloads_to_be_turned_on() {
-        use crate::updates::{DownloadState, Installation, Kind};
-        let mut app = headless_app();
-        app.settings.update_automatically = true;
-        app.settings.check_for_updates = false;
-        app.update = Some(crate::updates::Release {
-            version: "0.999.0".into(),
-            url: "https://example.invalid/release".into(),
-            published_at: None,
-        });
-        change_power(&app, |conditions| conditions.metered = true);
-        app.handle_backend_events(vec![Event::UpdateSupport(Ok(Installation {
-            executable: "/test/spotifast".into(),
-            kind: Kind::Portable,
-        }))]);
-        let ctx = egui::Context::default();
-        let pass = |app: &mut App| {
-            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                app.background_frame(ui.ctx());
-            });
-            output.textures_delta.clear();
-        };
-        pass(&mut app);
-        assert!(app.held_update.is_some());
-
-        app.settings.update_automatically = false;
-        change_power(&app, |conditions| conditions.metered = false);
-        pass(&mut app);
-        assert!(matches!(app.update_download, DownloadState::Idle));
-        assert!(app.held_update.is_some(), "dropped while turned off");
-
-        app.settings.update_automatically = true;
-        pass(&mut app);
-        assert!(matches!(
-            app.update_download,
-            DownloadState::Downloading { .. }
-        ));
     }
 
     /// MPRIS hands the desktop the artwork URL and reads no file, so the
@@ -28857,7 +28348,6 @@ mod tests {
         app.auth = AuthStatus::Connected {
             username: "alice".into(),
         };
-        app.settings.check_for_updates = false;
         app.poll_remote(false);
         app.remote_poll_pending = false;
 
@@ -28882,7 +28372,6 @@ mod tests {
         app.auth = AuthStatus::Connected {
             username: "alice".into(),
         };
-        app.settings.check_for_updates = false;
         app.poll_remote(false);
 
         for progress_ms in [1_000, 2_000] {
@@ -28929,7 +28418,6 @@ mod tests {
         app.auth = AuthStatus::Connected {
             username: "alice".into(),
         };
-        app.settings.check_for_updates = false;
         app.remote_polled_at = Instant::now() - REMOTE_POLL_UNSEEN;
         app.remote_pushed_at = Some(Instant::now());
         app.tick(&ctx);
@@ -28966,7 +28454,6 @@ mod tests {
             app.auth = AuthStatus::Connected {
                 username: "alice".into(),
             };
-            app.settings.check_for_updates = false;
             app.poll_remote(false);
             let seq = app.remote_poll_seq;
             app.remote_polled_at = Instant::now() - Duration::from_secs(2);
@@ -29293,123 +28780,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn update_checks_leave_the_popup_closed_until_requested() {
-        for manual in [false, true] {
-            let mut app = headless_app();
-            app.handle_backend_events(vec![Event::UpdateChecked {
-                manual,
-                result: Ok(Some(crate::updates::Release {
-                    version: "1.2.3".into(),
-                    url: "https://github.com/crmne/spotifast/releases/tag/v1.2.3".into(),
-                    published_at: None,
-                })),
-            }]);
-            let ctx = egui::Context::default();
-            app.apply_actions(&ctx);
-            assert!(app.update.is_some());
-            assert!(!app.show_update);
-            app.apply(Action::ShowUpdate, &ctx);
-            assert!(app.show_update);
-        }
-    }
-
-    /// A release that turns out not to sign this copy's download is out all
-    /// the same: the window says how to get it, not that the download broke.
-    #[test]
-    fn a_download_the_release_does_not_sign_becomes_the_notice() {
-        use crate::updates::{DownloadState, Manager, Notice, Route};
-        let mut app = headless_app();
-        app.update = Some(crate::updates::Release {
-            version: "1.2.3".into(),
-            url: "https://github.com/crmne/spotifast/releases/tag/v1.2.3".into(),
-            published_at: None,
-        });
-        app.update_download = DownloadState::Downloading {
-            received: 0,
-            total: 0,
-        };
-        let notice = Notice {
-            reason: "The release has no signed download".into(),
-            route: Some(Route::Managed {
-                manager: Manager::Aur,
-                command: Some("yay -Syu spotifast-bin".into()),
-            }),
-        };
-        app.handle_backend_events(vec![
-            Event::UpdateSupport(Err(notice.clone())),
-            Event::UpdateDownloaded(Err("missing asset".into())),
-        ]);
-        assert!(matches!(app.update_download, DownloadState::Idle));
-        assert_eq!(app.update_support, Some(Err(notice)));
-        // A download that breaks for any other reason still says so.
-        app.update_support = None;
-        app.update_download = DownloadState::Downloading {
-            received: 0,
-            total: 0,
-        };
-        app.handle_backend_events(vec![Event::UpdateDownloaded(Err("reset".into()))]);
-        assert!(matches!(app.update_download, DownloadState::Failed(_)));
-    }
-
-    #[test]
-    fn a_manual_update_check_reports_its_result() {
-        let mut app = headless_app();
-        app.update = Some(crate::updates::Release {
-            version: "1.2.3".into(),
-            url: "https://github.com/crmne/spotifast/releases/tag/v1.2.3".into(),
-            published_at: None,
-        });
-        app.update_checking = true;
-        app.handle_backend_events(vec![Event::UpdateChecked {
-            manual: true,
-            result: Ok(None),
-        }]);
-
-        assert!(!app.update_checking);
-        assert_eq!(app.update, None);
-        assert_eq!(
-            app.toasts.last().map(|toast| toast.message.as_str()),
-            Some("Spotifast is up to date")
-        );
-
-        app.toasts.clear();
-        app.update_checking = true;
-        app.handle_backend_events(vec![Event::UpdateChecked {
-            manual: true,
-            result: Err("GitHub is unavailable".into()),
-        }]);
-
-        assert!(!app.update_checking);
-        assert_eq!(
-            app.toasts.last().map(|toast| toast.message.as_str()),
-            Some("Couldn't check for updates: GitHub is unavailable")
-        );
-        assert_eq!(
-            app.toasts.last().map(|toast| &toast.kind),
-            Some(&ToastKind::Error)
-        );
-    }
-
-    /// An MSI update Windows finishes at the next restart is installed, so
-    /// it reads as information. A rolled-back update is still an error.
-    #[test]
-    fn an_update_windows_finishes_on_restart_is_information() {
-        let mut app = headless_app();
-        app.report_update_failure(fastframe_update::Launch::RESTART_TO_FINISH.into());
-        let toast = app.toasts.last().unwrap();
-        assert_eq!(
-            toast.message,
-            "The update is installed. Restart your computer to finish it."
-        );
-        assert_eq!(toast.kind, ToastKind::Info);
-
-        app.report_update_failure(fastframe_update::Launch::RESTORED.into());
-        let toast = app.toasts.last().unwrap();
-        assert_eq!(toast.message, fastframe_update::Launch::RESTORED);
-        assert_eq!(toast.kind, ToastKind::Error);
-    }
-
     /// A 404 right after the device list was rate limited or the server
     /// failed is Spotify's answer about that request, not a device the
     /// listener failed to choose (#1292).
@@ -29562,39 +28932,6 @@ mod tests {
         app.toasts.last_mut().unwrap().created = Instant::now() - Duration::from_secs(5);
         app.toast_error("Couldn't skip: Device not found.");
         assert_eq!(app.toasts.len(), 3);
-    }
-
-    #[test]
-    fn the_daily_update_check_only_announces_a_new_release() {
-        let mut app = headless_app();
-        app.update_checking = true;
-        app.handle_backend_events(vec![Event::UpdateChecked {
-            manual: false,
-            result: Ok(None),
-        }]);
-        assert!(
-            app.toasts.is_empty(),
-            "the current release needs no daily toast"
-        );
-
-        app.update_checking = true;
-        app.handle_backend_events(vec![Event::UpdateChecked {
-            manual: false,
-            result: Ok(Some(crate::updates::Release {
-                version: "1.2.3".into(),
-                url: "https://github.com/crmne/spotifast/releases/tag/v1.2.3".into(),
-                published_at: None,
-            })),
-        }]);
-
-        assert_eq!(
-            app.update.as_ref().map(|release| release.version.as_str()),
-            Some("1.2.3")
-        );
-        assert_eq!(
-            app.toasts.last().map(|toast| toast.message.as_str()),
-            Some("Spotifast 1.2.3 is available")
-        );
     }
 
     fn cached_playlist_row(uri: &str) -> crate::api::models::PlaylistItem {
@@ -36586,7 +35923,6 @@ mod tests {
         use crate::api::models::SavedTrack;
 
         let mut app = cached_liked_app();
-        app.settings.check_for_updates = false;
         app.settings.remote_playback = false;
         app.network_reachable = true;
         let ctx = egui::Context::default();

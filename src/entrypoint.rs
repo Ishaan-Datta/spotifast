@@ -1,6 +1,6 @@
 use spotifast::{app, backend, paths, settings, single_instance, util};
 
-use clap::{CommandFactory, FromArgMatches, Parser};
+use clap::Parser;
 use fastframe_shell::window::Geometry;
 
 /// A fast, native Spotify client.
@@ -38,10 +38,6 @@ struct Cli {
 
     #[cfg(feature = "demo")]
     #[arg(long, requires = "demo")]
-    demo_update_feed: Option<String>,
-
-    #[cfg(feature = "demo")]
-    #[arg(long, requires = "demo")]
     demo_data: Option<std::path::PathBuf>,
 
     /// Page to open in demo mode, e.g. `search`, `playlist:pl1`, `artist:art0`.
@@ -51,7 +47,7 @@ struct Cli {
 
     /// Extra demo surfaces: a comma-separated list of `queue`, `playing-next`,
     /// `devices`, `sonos-idle`, `sonos-active`, `cast-idle`, `cast-connecting`, `phone-playing`,
-    /// `shortcuts`, `create`, `light`, `system-light`, `system-dark`, `focus`, `update`, `personal-app`,
+    /// `shortcuts`, `create`, `light`, `system-light`, `system-dark`, `focus`, `personal-app`,
     /// `windows-taskbar`, `start-in-tray`, `german`, `lyrics`, `lyrics-fullscreen`, `collection-loading`,
     /// `shuffle-selected`, `shuffle-started`, `undated-mix`, `signed-out`, `connecting`, `library-list`,
     /// `library-list-narrow`, `library-list-wide`, `library-grid`, `library-grid-narrow`,
@@ -349,14 +345,9 @@ fn format_devices(snapshot: &str) -> String {
 }
 
 pub(crate) fn run() -> eframe::Result<()> {
-    // First of all: `--apply-update <job>` makes this process the update
-    // helper, which installs and exits; otherwise the receipt and error an
-    // update relaunch carries are taken out of the arguments.
-    let launch = fastframe_update::intercept(&spotifast::updates::CONFIG);
     // Before any output is listed or opened.
     spotifast::sink::name_in_mixers();
-    let cli = Cli::from_arg_matches(&Cli::command().get_matches_from(&launch.arguments))
-        .unwrap_or_else(|error| error.exit());
+    let cli = Cli::parse();
     // Demo mode invents plays, settings, and a signed-in account. Without a
     // folder of its own it would write them into the real profile, where
     // they would pass for the user's history.
@@ -473,26 +464,6 @@ pub(crate) fn run() -> eframe::Result<()> {
         log::warn!("unable to set the Dock icon: {error}");
     }
     let mut settings = settings::Settings::load(&dirs.settings_file());
-    // An update an earlier run downloaded installs now, before anything
-    // opens, when it installs on its own. The helper relaunches the new
-    // version with this launch's link and options; it shows the window,
-    // as every restart after an update does, to confirm it started.
-    if guarded {
-        let newest_run = spotifast::updates::policy::newest_run(
-            spotifast::updates::VERSION,
-            settings.newest_run.as_deref(),
-        );
-        let relaunch =
-            relaunch_arguments(cli.link.as_deref(), cli.device_name.as_deref(), cli.verbose);
-        if spotifast::updates::install_kept(
-            settings.update_automatically,
-            Some(&newest_run),
-            relaunch,
-        ) {
-            drop(instance);
-            return Ok(());
-        }
-    }
     if let Some(name) = cli.device_name {
         settings.device_name = name;
     }
@@ -541,7 +512,6 @@ pub(crate) fn run() -> eframe::Result<()> {
     #[allow(unused_mut)]
     let mut app = app::App::new(&waker, dirs, settings, options);
     if guarded {
-        app.remember_newest_run();
         app.enable_desktop_themes();
     }
     #[cfg(feature = "demo")]
@@ -550,11 +520,6 @@ pub(crate) fn run() -> eframe::Result<()> {
     let load_themes = true;
     if load_themes {
         app.load_custom_themes(&waker);
-    }
-    let receipt_shown = launch.receipt.is_some();
-    app.update_receipt = launch.receipt;
-    if let Some(error) = launch.error {
-        app.report_update_failure(error);
     }
     if let Some(guard) = &instance {
         app.set_remote_control(guard);
@@ -567,22 +532,6 @@ pub(crate) fn run() -> eframe::Result<()> {
     if demo {
         spotifast::demo::populate(&mut app);
         spotifast::demo::apply_flags(&mut app, cli.demo_page.as_deref(), cli.demo_show.as_deref());
-        if let Some(feed) = &cli.demo_update_feed {
-            match fastframe_update::Source::local(feed) {
-                Ok(source) => app.update_source = source,
-                Err(error) => {
-                    eprintln!("{error:#}");
-                    std::process::exit(2);
-                }
-            }
-            app.update_restart_arguments =
-                vec!["--demo".into(), "--demo-page".into(), "settings".into()];
-            if let Some(base) = &cli.demo_data {
-                app.update_restart_arguments
-                    .extend(["--demo-data".into(), base.to_string_lossy().into_owned()]);
-            }
-            app.actions.push(spotifast::model::Action::CheckForUpdates);
-        }
         if let Some(locale) = cli.demo_language {
             app.settings.language = spotifast::settings::LanguageChoice::Locale(locale);
             app.locale = locale;
@@ -616,13 +565,12 @@ pub(crate) fn run() -> eframe::Result<()> {
     #[cfg(feature = "demo")]
     let demo_storage = app.dirs.cache.join("demo-window.ron");
     // A start at login in the tray. A link asked to be seen, so it opens
-    // the window; so does a restart after an update, which shows its
-    // receipt. Without a tray the app opens the window itself
+    // the window. Without a tray the app opens the window itself
     // (`Resident::start_hidden`).
     #[cfg(feature = "demo")]
-    let start_hidden = start_hidden(cli.start_hidden, link_given, demo, receipt_shown);
+    let start_hidden = start_hidden(cli.start_hidden, link_given, demo);
     #[cfg(not(feature = "demo"))]
-    let start_hidden = start_hidden(cli.start_hidden, link_given, false, receipt_shown);
+    let start_hidden = start_hidden(cli.start_hidden, link_given, false);
     // From here a polite SIGTERM quits like Quit, stopping Soloist and
     // saving the state, rather than ending the process where it stands.
     spotifast::terminate::listen(waker.clone());
@@ -729,32 +677,14 @@ pub(crate) fn run() -> eframe::Result<()> {
     })
 }
 
-fn relaunch_arguments(link: Option<&str>, device_name: Option<&str>, verbose: bool) -> Vec<String> {
-    let mut arguments = Vec::new();
-    if let Some(name) = device_name {
-        arguments.extend(["--device-name".to_owned(), name.to_owned()]);
-    }
-    if verbose {
-        arguments.push("--verbose".to_owned());
-    }
-    // Never after `--`: the helper adds `--update-receipt` after these, and
-    // `fastframe_update::intercept` reads no flag past `--`. A link given
-    // here already parsed as a link, so it can't be taken for a flag.
-    if let Some(link) = link {
-        arguments.push(link.to_owned());
-    }
-    arguments
+/// Whether the first window waits in the tray: asked for (a start at login
+/// in the tray), with no link to show and outside a demo.
+fn start_hidden(requested: bool, link: bool, demo: bool) -> bool {
+    requested && !link && !demo
 }
 
 /// The main window's remembered geometry. A demo run opens at its default
 /// size, wherever the window manager puts it.
-/// Whether the first window waits in the tray: asked for (a start at login
-/// in the tray), with no link to show, outside a demo, and not a restart
-/// after an update, which shows what it installed.
-fn start_hidden(requested: bool, link: bool, demo: bool, receipt: bool) -> bool {
-    requested && !link && !demo && !receipt
-}
-
 fn main_geometry(app: &app::App) -> Geometry {
     if app.offline {
         Geometry::default()
@@ -1149,13 +1079,6 @@ impl Shell {
     fn draw(&mut self, ui: &mut egui::Ui) {
         let app = &mut *self.app;
         app.frame_ui(ui);
-        if let Some(receipt) = app.update_receipt.take() {
-            std::thread::spawn(move || {
-                if let Err(error) = receipt.acknowledge() {
-                    log::error!("Could not confirm the update: {error:#}");
-                }
-            });
-        }
         #[cfg(windows)]
         self.thumbbar
             .sync(app.thumb_state(ui.ctx().system_theme() != Some(egui::Theme::Light)));
@@ -1343,22 +1266,13 @@ fn app_icon() -> egui::IconData {
 mod tests {
     use super::*;
 
-    /// An update installed at start relaunches with this launch's link and
-    /// options, and no `--` that would hide the receipt flag the helper adds.
     #[test]
-    fn an_update_installed_at_start_relaunches_with_the_launchs_link() {
-        let link = "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC";
-        let arguments = relaunch_arguments(Some(link), Some("Desk"), true);
-        // fastframe_update::intercept reads no flag past `--`, and the
-        // helper puts its receipt flag after these.
-        assert!(!arguments.iter().any(|argument| argument == "--"));
-        let mut relaunched = vec!["spotifast".to_owned()];
-        relaunched.extend(arguments);
-        let cli = Cli::try_parse_from(&relaunched).expect("it parses");
-        assert_eq!(cli.link.as_deref(), Some(link));
-        assert_eq!(cli.device_name.as_deref(), Some("Desk"));
-        assert!(cli.verbose);
-        assert!(relaunch_arguments(None, None, false).is_empty());
+    fn updater_arguments_are_rejected() {
+        for flag in ["--apply-update", "--update-receipt", "--update-error"] {
+            let error = Cli::try_parse_from(["spotifast", flag, "old-update"])
+                .expect_err("the updater argument must be rejected");
+            assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+        }
     }
 
     /// The login entry's `--start-hidden` starts in the tray, unless the
@@ -1377,17 +1291,10 @@ mod tests {
             "--start-hidden",
             "the argument the login entry passes"
         );
-        assert!(start_hidden(true, false, false, false));
-        assert!(!start_hidden(false, false, false, false));
-        assert!(!start_hidden(true, true, false, false), "a link is shown");
-        assert!(
-            !start_hidden(true, false, true, false),
-            "a demo shows itself"
-        );
-        assert!(
-            !start_hidden(true, false, false, true),
-            "an update receipt is shown"
-        );
+        assert!(start_hidden(true, false, false));
+        assert!(!start_hidden(false, false, false));
+        assert!(!start_hidden(true, true, false), "a link is shown");
+        assert!(!start_hidden(true, false, true), "a demo shows itself");
     }
 
     /// A link on the command line is a link, and a control verb is still a

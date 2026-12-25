@@ -243,7 +243,7 @@ after 0.14.2 ship only the package. 0.12.x and earlier look only for a
 take over; `test-uninstall.py` and CI's Inno syntax check can go when nobody
 needs them.
 
-The updater (fastframe-update) runs `msiexec /i PACKAGE /qn /norestart /l*v LOG
+Previously released updaters run `msiexec /i PACKAGE /qn /norestart /l*v LOG
 INSTALLFOLDER="<the app's folder>"` and accepts exit codes 0 and 3010. The package:
 
 - installs per user, without elevation, to `%LOCALAPPDATA%\Programs\Spotifast`
@@ -256,11 +256,11 @@ INSTALLFOLDER="<the app's folder>"` and accepts exit codes 0 and 3010. The packa
   files, removes `unins000.*` and the `{FCED1EA0-EBF5-4C32-BA3B-A3AD724BACC3}_is1`
   uninstall entry, and keeps the Start menu entry and the desktop shortcut
   task. It never runs Inno's uninstaller, which would delete the package's files.
-- installs the `spotifast-installer.txt` marker the updater looks for.
+- installs the `spotifast-installer.txt` marker older releases recognise.
 - replaces every file whatever its version or date (`REINSTALLMODE=amus`).
 - closes a running installed copy before an update, and removes nothing while
   it runs (#766). A portable copy elsewhere is never closed.
-- removes the updater's staging folders (`.spotifast-update-*`, its helper
+- removes staging folders left by older releases (`.spotifast-update-*`, its helper
   and the previous version) from the installation folder on a real uninstall,
   so the folder goes too. Never in an update: there the old version is
   uninstalled while the helper in one of them runs the package
@@ -292,12 +292,11 @@ program's uninstaller.
 
 The release workflow puts `packaging/spotifast-portable.txt` (contents
 `spotifast-portable-v1`) next to the executable in the Windows `.zip` and the
-Linux `.tar.gz`. The updater reads it to decide that the copy may replace its
-own executable. On Windows it also makes the copy keep its settings, state and
+Linux `.tar.gz`. On Windows it makes the copy keep its settings, state and
 caches in `spotifast-data\` beside the executable (fastframe-dirs, #703), made
 the first time from a copy of the per-user settings and state. Never put a
 `spotifast-installer.txt` beside it: the installer marker wins, and the copy
-would update through the package and use the per-user folders. Linux copies
+uses the per-user folders. Linux copies
 keep the XDG folders. Keep the marker's name and contents as they are: older
 releases recognise exactly that file.
 
@@ -307,9 +306,7 @@ The release's Linux build jobs build the AppImages, not the packaging
 workflow: `native-packages build --target appimage-amd64` (or
 `appimage-arm64`) packs the archive the job just made, and the files go into
 the release with the binaries. `checksums.txt` therefore lists each AppImage
-and its `.zsync` file, and `checksums.txt.sig` covers them; the app's updater
-(fastframe-update with `appimage: true`) replaces an AppImage only with one
-the signature covers. AppImages built by the packaging workflow would land in
+and its `.zsync` file, and `checksums.txt.sig` covers them. AppImages built by the packaging workflow would land in
 the unsigned `packaging-checksums.txt` instead.
 
 Each AppImage carries update information in its `.upd_info` section,

@@ -315,10 +315,9 @@ Spotifast uses it; without an installed copy you can delete it.
 
 If Spotifast cannot write next to its executable, for example in
 `Program Files` or on read-only media, it uses the folders above and says why
-in the log. Updates replace only `spotifast.exe`, so `spotifast-data` stays as
-it is through updates and their rollback. To start a portable copy afresh,
-quit it and delete `spotifast-data`; the next start copies from the folders
-above again.
+in the log. Keep `spotifast-data` beside the executable when replacing
+`spotifast.exe`. To start a portable copy afresh, quit it and delete
+`spotifast-data`. The next start copies from the folders above again.
 
 Spotify sign-ins themselves are saved in Windows Credential Manager, which
 belongs to your Windows account, not to a folder, with an encrypted copy in
@@ -332,8 +331,7 @@ another folder or drive. On another computer or another Windows account,
 neither Credential Manager nor the encrypted copy can give the sign-in back,
 so sign in again there.
 
-The Linux `.tar.gz` also carries a `spotifast-portable.txt`, but only so the
-updater may replace the executable. Spotifast from it keeps the folders above:
+Spotifast from the Linux `.tar.gz` uses the folders above:
 set `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME` to move them.
 
 The running copy keeps its single-instance files in a private directory:
@@ -398,9 +396,6 @@ main fields are:
 | `tray_icon` | `colour` | Linux and Windows: the tray icon in `colour`, or in `white` or `black` to match the panel or taskbar. macOS ignores it: the menu bar draws its icon black or white to match itself |
 | `mac_notch_widget` | `false` | Show interactive Now Playing widget when hovering over the MacBook notch (macOS only) |
 | `mac_show_in_dock` | `true` | macOS only: show Spotifast in the Dock and Cmd+Tab. `false` keeps it in the menu bar only; the menu-bar icon always stays |
-| `check_for_updates` | `true` | Ask GitHub once a day for a newer release |
-| `update_automatically` | `true` | Download a newer release on the same major version in the background and install it at the next start. Replaces `download_updates_automatically` (off by default, downloads only), which is no longer read |
-| `newest_run` | none | The newest version that ran on this computer, so a person who went back to an older one is not updated past it on its own. Kept by the app, not a preference |
 | `web_client_id` | none | The Client ID you got by registering Spotifast, which it signs in with |
 | `personal_app_nudge_at` | none | Legacy daily-reminder timestamp, retained for older releases |
 | `personal_app_intro_seen` | `false` | Whether the Premium personal-app introduction was dismissed or followed (available since 0.8.0) |
@@ -424,8 +419,8 @@ spotifast [OPTIONS] [LINK]
 
 `--start-hidden` is what **Start with your computer > In the tray** runs at
 login. Without the tray, or with **Keep music playing when the window closes**
-off, the window opens anyway. A link, or a restart after an update, opens the
-window too. When Spotifast is already running, it stays as it is.
+off, the window opens anyway. A link opens the window too. When Spotifast is
+already running, it stays as it is.
 
 A link goes to the running Spotifast when there is one, which then opens
 the page and brings its window forward; otherwise the app starts on it. The
@@ -448,7 +443,7 @@ settings.
 `--demo-page` opens a page, such as `search`, `playlist:pl1`, or `artist:art0`,
 and `--demo-show` adds surfaces on top of it: a comma separated list of
 `queue`, `playing-next`, `devices`, `audio-outputs`, `shortcuts`, `premium`, `create`, `duplicate`, `light`, `system-light`, `system-dark`,
-`focus`, `compact`, `update`, `personal-app`, `slow-banner`, `audio-key-banner`,
+`focus`, `compact`, `personal-app`, `slow-banner`, `audio-key-banner`,
 `collection-loading`, `shuffle-selected`, `shuffle-started`, `library-list`,
 `library-list-narrow`, `library-list-wide`, `library-grid`, `library-grid-narrow`,
 `library-grid-wide`, `eq-user-presets`, `start-in-tray`, `rtl`, `player-bar-spectrum`, `player-bar-waveform`,
@@ -457,14 +452,10 @@ and `--demo-show` adds surfaces on top of it: a comma separated list of
 `sign-in-unknown-client`, `sign-in-not-allowed`, `sign-in-quota`, `shared-grant`, and `own-app`. The Library variants show the list or cover grid with
 a normal, narrow, or wide sidebar and collapsed artwork for matching captures.
 `shuffle-selected` and `shuffle-started` capture the selected-mode and
-playback-started outcomes of a collection Shuffle click. `update` shows a sample
-update badge for checking its layout. `update-aur`, `update-homebrew`,
-`update-apt`, `update-copr`, `update-nixos`, `update-deb`, `update-flatpak` and
-`update-appimage` open the update window of a copy that can't update itself,
-installed that way. `update-ready` opens it with a download ready to install,
-and `settings-updates` filters Settings down to **Update automatically**. `personal-app` shows the introduction to
-registering Spotifast for a listener on a shared grant, and `slow-banner` the
-banner suggesting it when Spotify slows the shared sign-in down. `audio-key-banner` shows the banner for a song
+playback-started outcomes of a collection Shuffle click. `personal-app` shows
+the introduction to registering Spotifast for a listener on a shared grant, and
+`slow-banner` the banner suggesting it when Spotify slows the shared sign-in down.
+`audio-key-banner` shows the banner for a song
 whose audio key Spotify refused. `audio-outputs` opens the device picker with sample audio
 outputs to choose from, as Spotifast's own output lists them.
 `signed-out` and `connecting` show the sign-in card, with the steps for

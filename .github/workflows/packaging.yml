@@ -155,7 +155,7 @@ jobs:
             --pattern checksums.txt
           name="spotifast-${VERSION#v}-$ARCH.AppImage"
           python3 packaging/check-appimage.py "published/$name" "$ARCH"
-          # The signed manifest lists both, so the app's updater accepts the AppImage.
+          # Verify that the release manifest lists both files with matching checksums.
           grep -E "  $name(\.zsync)?\$" published/checksums.txt > published/appimage-checksums.txt
           test "$(wc -l < published/appimage-checksums.txt)" -eq 2
           (cd published && sha256sum --check --strict appimage-checksums.txt)

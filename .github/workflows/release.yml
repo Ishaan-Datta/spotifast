@@ -125,10 +125,9 @@ jobs:
 
       # The AppImage, from the archive just built and before the release is
       # published: checksums.txt lists it with its .zsync file and the
-      # signature covers both, so the app's updater replaces an AppImage
-      # only with a signed one (fastframe-update), and AppImageUpdate and
-      # the updaters built on it find the .zsync file through the update
-      # information inside it. Stable releases only, as before.
+      # signature covers both. AppImageUpdate and tools built on it find
+      # the .zsync file through the update information inside the AppImage.
+      # Stable releases only.
       - uses: ruby/setup-ruby@v1
         if: runner.os == 'Linux' && !contains(github.ref_name, '-')
         with:
@@ -400,8 +399,7 @@ jobs:
           # Publish reviewed notes immediately, not a generated PR-only summary.
           body_path: packaging/release-notes/${{ github.ref_name }}.md
           generate_release_notes: false
-          # A tag with a suffix (v0.4.0-rc1) is a pre-release: it stays
-          # off "latest", so the app's update check never offers it.
+          # A tag with a suffix (v0.4.0-rc1) stays off "latest".
           prerelease: ${{ contains(github.ref_name, '-') }}
 
   # The website's download page at / follows the newest tag, whose

@@ -869,20 +869,6 @@ pub enum Command {
     DiscoverReceivers,
     /// Send the account to a receiver so it joins Spotify Connect.
     ActivateReceiver(Box<crate::zeroconf::Receiver>),
-    /// Ask GitHub whether a newer release exists. Manual checks report every
-    /// outcome; the daily check only announces a new release.
-    CheckForUpdates {
-        manual: bool,
-        source: crate::updates::Source,
-    },
-    DownloadUpdate {
-        release: crate::updates::Release,
-        source: crate::updates::Source,
-    },
-    InstallUpdate {
-        prepared: Box<crate::updates::Prepared>,
-        arguments: Vec<String>,
-    },
     /// The words of a track, from LRCLIB.
     Lyrics(Box<LyricsRequest>),
     /// The account's playlist tree, folders and all, from the session.
@@ -1032,15 +1018,6 @@ pub enum Event {
         config: ProxyConfig,
         result: Result<bool, String>,
     },
-    /// Whether this copy can install the release just checked, or what the
-    /// update window says instead.
-    UpdateSupport(crate::updates::Support),
-    UpdateProgress {
-        received: u64,
-        total: u64,
-    },
-    UpdateDownloaded(Result<Box<crate::updates::Prepared>, String>),
-    UpdateInstalling(Result<(), String>),
     PlaylistCoverChecked {
         id: String,
         request: u64,
@@ -1094,11 +1071,6 @@ pub enum Event {
         palette: Result<Vec<[u8; 3]>, String>,
     },
     Error(String),
-    /// GitHub answered an update check, or the request failed.
-    UpdateChecked {
-        manual: bool,
-        result: Result<Option<crate::updates::Release>, String>,
-    },
     /// Track lyrics, or `None` when unavailable.
     Lyrics {
         uri: String,
@@ -1412,12 +1384,7 @@ impl Backend {
         if self.offline
             && !matches!(
                 command,
-                Command::Accent { .. }
-                    | Command::ClearAudioCache
-                    | Command::Shutdown
-                    | Command::CheckForUpdates { .. }
-                    | Command::DownloadUpdate { .. }
-                    | Command::InstallUpdate { .. }
+                Command::Accent { .. } | Command::ClearAudioCache | Command::Shutdown
             )
         {
             return;
@@ -2107,7 +2074,6 @@ impl Worker {
     fn apply_proxy(&mut self, proxy: ProxyConfig) -> Result<bool, String> {
         self.http.replace_proxy(&proxy)?;
         let restart = self.engine_proxy != proxy.librespot_url();
-        crate::updates::forget_updater();
         self.engine_config.proxy = proxy;
         Ok(restart)
     }
@@ -2749,52 +2715,6 @@ impl Worker {
                 Command::RetryEngine { generation } => self.retry_engine(generation),
                 Command::DiscoverReceivers => self.discover_receivers(),
                 Command::ActivateReceiver(receiver) => self.activate_receiver(*receiver),
-                Command::CheckForUpdates { manual, source } => {
-                    self.check_for_updates(manual, source)
-                }
-                Command::DownloadUpdate { release, source } => {
-                    let proxy = self.engine_config.proxy.clone();
-                    let events = self.events.clone();
-                    let waker = self.waker.clone();
-                    tokio::task::spawn_blocking(move || {
-                        let result = crate::updates::updater(&proxy).and_then(|updater| {
-                            let updater = updater.with_source(source);
-                            let result = updater.download(&release, |received, total| {
-                                let _ = events.send(Event::UpdateProgress { received, total });
-                                waker.wake();
-                            });
-                            // A release that doesn't sign this copy's download
-                            // is out all the same: say how to get it instead.
-                            if let Err(error) = &result
-                                && let Some(reason) =
-                                    error.downcast_ref::<crate::updates::Unsupported>()
-                            {
-                                let notice =
-                                    crate::updates::notice(&updater, reason, &release.version);
-                                let _ = events.send(Event::UpdateSupport(Err(notice)));
-                            }
-                            result
-                        });
-                        let result = result.map(Box::new).map_err(|error| format!("{error:#}"));
-                        let _ = events.send(Event::UpdateDownloaded(result));
-                        waker.wake();
-                    });
-                }
-                Command::InstallUpdate {
-                    prepared,
-                    arguments,
-                } => {
-                    let proxy = self.engine_config.proxy.clone();
-                    let events = self.events.clone();
-                    let waker = self.waker.clone();
-                    tokio::task::spawn_blocking(move || {
-                        let result = crate::updates::updater(&proxy)
-                            .and_then(|updater| updater.handoff(*prepared, arguments))
-                            .map_err(|error| format!("{error:#}"));
-                        let _ = events.send(Event::UpdateInstalling(result));
-                        waker.wake();
-                    });
-                }
                 Command::Lyrics(request) => self.fetch_lyrics(*request),
                 Command::Rootlist => self.fetch_rootlist(),
                 Command::RootlistFinished { generation, result } => {
@@ -4536,43 +4456,6 @@ impl Worker {
                 .map_err(|error| format!("{error:#}"))
             })();
             let _ = events.send(Event::ReceiverActivated { name, result });
-            waker.wake();
-        });
-    }
-
-    fn check_for_updates(&self, manual: bool, source: crate::updates::Source) {
-        // A proxy still being restored or refused blocks the check, as it
-        // blocks every other request.
-        let usable = self.http.client().map(|_| ());
-        let proxy = self.engine_config.proxy.clone();
-        let events = self.events.clone();
-        let waker = self.waker.clone();
-        tokio::task::spawn_blocking(move || {
-            let result = usable.and_then(|()| {
-                (|| {
-                    let updater = crate::updates::updater(&proxy)?.with_source(source);
-                    // Only a release whose signed checksums verify is
-                    // announced, whether or not this copy can install it.
-                    let Some(release) = updater.check()? else {
-                        return Ok(None);
-                    };
-                    let support = crate::updates::support(&updater, &release).map_err(|error| {
-                        anyhow::anyhow!("Couldn't verify version {}: {error:#}", release.version)
-                    })?;
-                    Ok(Some((release, support)))
-                })()
-                .map_err(|error: anyhow::Error| format!("{error:#}"))
-            });
-            let (result, support) = match result {
-                Ok(Some((release, support))) => (Ok(Some(release)), Some(support)),
-                Ok(None) => (Ok(None), None),
-                Err(error) => (Err(error), None),
-            };
-            let _ = events.send(Event::UpdateChecked { manual, result });
-            // After the release, so the window that opens on it knows.
-            if let Some(support) = support {
-                let _ = events.send(Event::UpdateSupport(support));
-            }
             waker.wake();
         });
     }

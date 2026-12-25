@@ -123,14 +123,6 @@ fn eq_preset_controls(app: &mut App, ui: &mut egui::Ui, current: Option<&str>) {
     ui.data_mut(|data| data.insert_temp(name_id, name));
 }
 
-/// The GitHub release page of the running version, opened by About's
-/// Release notes button. Every release is tagged `v` and its version.
-const RELEASE_NOTES_URL: &str = concat!(
-    env!("CARGO_PKG_REPOSITORY"),
-    "/releases/tag/v",
-    env!("CARGO_PKG_VERSION")
-);
-
 /// fastframe's site, opened by About's fastframe button. fastframe is the
 /// shared desktop layer Spotifast is built on, so it is named there by name.
 const FASTFRAME_URL: &str = "https://fastframe.dev";
@@ -451,10 +443,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         palette.text,
     );
     ui.add_space(4.0);
-    #[cfg(feature = "demo")]
-    if let Some(filter) = app.demo_settings_filter.take() {
-        ui.data_mut(|data| data.insert_temp(egui::Id::unique(SETTINGS_FILTER_ID), filter));
-    }
     let mut filter = ui
         .data(|data| data.get_temp::<String>(egui::Id::unique(SETTINGS_FILTER_ID)))
         .unwrap_or_default();
@@ -1957,64 +1945,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         });
     }
 
-    let updates = gettext(locale, "Updates");
-    let update_checks = gettext(locale, "Automatic update checks");
-    let update_automatically_label = gettext(locale, "Update automatically");
-    let update_rows = [
-        RowText::new(
-            update_checks.clone(),
-            gettext(
-                locale,
-                "Checks GitHub once a day. No personal data is sent.",
-            ),
-        ),
-        RowText::new(
-            update_automatically_label.clone(),
-            gettext(
-                locale,
-                "Downloads new releases in the background and installs them the next time Spotifast starts.",
-            ),
-        ),
-    ];
-    if section_matches(&needle, &updates, &update_rows) {
-        any_visible = true;
-        section(ui, &palette, &updates, |ui| {
-            filtered_row(ui, &palette, &needle, &updates, &update_rows[0], |ui| {
-                if widgets::switch(
-                    ui,
-                    &palette,
-                    &update_checks,
-                    &mut app.settings.check_for_updates,
-                )
-                .changed()
-                {
-                    changed = true;
-                }
-            });
-            filtered_row(ui, &palette, &needle, &updates, &update_rows[1], |ui| {
-                if widgets::switch(
-                    ui,
-                    &palette,
-                    &update_automatically_label,
-                    &mut app.settings.update_automatically,
-                )
-                .changed()
-                {
-                    changed = true;
-                }
-            });
-        });
-    }
-
     let about = gettext(locale, "About");
     let built_with = gettext(
         locale,
         "Built with Rust, egui, fastframe, and librespot. Not affiliated with Spotify.",
     );
-    let check_for_updates = gettext(locale, "Check for updates");
-    let checking = gettext(locale, "Checking…");
     let keyboard_shortcuts = gettext(locale, "Keyboard shortcuts");
-    let release_notes = gettext(locale, "Release notes");
     let source_code = gettext(locale, "Source code");
     let about_rows = [
         RowText::new(
@@ -2022,8 +1958,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             built_with.clone(),
         ),
         RowText::new(
-            format!("{check_for_updates} {checking} {release_notes}"),
-            format!("{keyboard_shortcuts} {source_code} fastframe"),
+            keyboard_shortcuts.clone(),
+            format!("{source_code} fastframe"),
         ),
     ];
     if section_matches(&needle, &about, &about_rows) {
@@ -2050,29 +1986,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::splat(8.0);
-                let check_label = if app.update_checking {
-                    &checking
-                } else {
-                    &check_for_updates
-                };
-                if theme::soft_button(ui, &palette, Some(Icon::Refresh), check_label, false)
-                    .clicked()
-                    && !app.update_checking
-                {
-                    app.actions.push(Action::CheckForUpdates);
-                }
-                if theme::soft_button(
-                    ui,
-                    &palette,
-                    Some(Icon::ExternalLink),
-                    &release_notes,
-                    false,
-                )
-                .clicked()
-                {
-                    app.actions
-                        .push(Action::OpenUrl(RELEASE_NOTES_URL.to_owned()));
-                }
                 if theme::soft_button(ui, &palette, Some(Icon::Info), &keyboard_shortcuts, false)
                     .clicked()
                 {
@@ -2432,7 +2345,7 @@ fn eq_curve(ui: &mut egui::Ui, palette: &Palette, settings: &crate::eq::EqSettin
 
 #[cfg(test)]
 mod tests {
-    use super::{RELEASE_NOTES_URL, RowText, row_matches, section_matches};
+    use super::{RowText, row_matches, section_matches};
 
     /// macOS has a menu bar where Linux and Windows have a tray, and the
     /// start-up choices say so (#1006).
@@ -2657,17 +2570,6 @@ mod tests {
             app.actions
         );
         app.backend.shutdown();
-    }
-
-    #[test]
-    fn release_notes_open_the_running_version_release_page() {
-        assert_eq!(
-            RELEASE_NOTES_URL,
-            format!(
-                "https://github.com/crmne/spotifast/releases/tag/v{}",
-                env!("CARGO_PKG_VERSION")
-            )
-        );
     }
 
     #[test]

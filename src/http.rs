@@ -8,8 +8,7 @@ use crate::settings::ProxyConfig;
 /// A cheap-to-clone handle to the process HTTP client.
 ///
 /// Replacing the inner client updates every clone: the Web API, token
-/// refresh, artwork, lyrics, and the update check all pick up a new proxy
-/// on the next request.
+/// refresh, artwork, and lyrics all pick up a new proxy on the next request.
 #[derive(Clone)]
 pub struct Http {
     inner: Arc<RwLock<Result<Transports, String>>>,

@@ -22,21 +22,18 @@ const SPINNER_SIZE: f32 = 15.0;
 /// the padding its own label needs.
 const BADGE_PADDING_Y: f32 = 12.0;
 const DEVICE_BADGE_PADDING: f32 = 28.0;
-/// The text starts 24 px in; leave 8 px after it to match the space before
-/// the icon.
-const UPDATE_BADGE_PADDING: f32 = 32.0;
 /// The width the search field aims for, the most it ever takes, and the
-/// least it shrinks to before the badges give up their labels instead.
+/// least it shrinks to before the device badge gives up its label.
 const SEARCH_IDEAL: f32 = 200.0;
 const SEARCH_MAX: f32 = 440.0;
 const SEARCH_FLOOR: f32 = 130.0;
-// After the badges collapse, a right panel can leave less than 130 points.
+// With the badge collapsed, a right panel can leave less than 130 points.
 // Keep the original 80-point minimum inside the page's own toolbar.
 const SEARCH_MIN: f32 = 80.0;
 /// Everything at the right end whose width never changes: the page padding,
 /// the avatar, the gap the account menu leaves, the three icon buttons, and
 /// the spacing between them. The cursor stops at the left edge of the last
-/// button, so this counts three gaps, not four. The spinner and the badges
+/// button, so this counts three gaps, not four. The spinner and device badge
 /// are measured on top of it because they come and go.
 const RIGHT_CONTROLS_WIDTH: f32 =
     super::widgets::PAGE_PADDING + AVATAR_SIZE + 4.0 + 3.0 * ICON_BUTTON_SIZE + 3.0 * ITEM_SPACING;
@@ -53,8 +50,8 @@ fn lead_id() -> egui::Id {
 
 /// The narrowest the bar, and so the page under it, can be before its
 /// controls run into each other: the narrowest field, with the spinner and
-/// both badges as icons. Counting them even while they are away keeps the
-/// panels and the window from changing width as they come and go.
+/// device badge as an icon. Reserving their space keeps the panels and
+/// the window from changing width as they come and go.
 pub fn least_width(ctx: &egui::Context) -> f32 {
     let lead = ctx
         .data(|data| data.get_temp(lead_id()))
@@ -67,7 +64,8 @@ fn least_width_after(lead: f32) -> f32 {
         + RIGHT_CONTROLS_WIDTH
         + SPINNER_SIZE
         + ITEM_SPACING
-        + 2.0 * (ITEM_SPACING + BADGE_CHIP)
+        + ITEM_SPACING
+        + BADGE_CHIP
 }
 
 /// How the top bar divides itself for one window width.
@@ -75,23 +73,23 @@ fn least_width_after(lead: f32) -> f32 {
 struct TopbarFit {
     /// How wide the search field may be.
     search: f32,
-    /// Whether the badges have the room to spell themselves out.
+    /// Whether the device badge has room for its label.
     labels: bool,
 }
 
 /// Divide the bar. The search field keeps the half it has always had, but
-/// never so much that the right end has to reach over it, and the badges
-/// fall back to their icons before the field shrinks past reading size.
+/// never so much that the right end has to reach over it, and the badge
+/// falls back to its icon before the field shrinks past reading size.
 ///
-/// `labelled` and `icons` are what the badges ask for with and without their
+/// `labelled` and `icons` are what the device badge asks for with and without its
 /// text, each already including the spacing that precedes it.
 fn topbar_fit(room: f32, controls: f32, labelled: f32, icons: f32) -> TopbarFit {
     // SEARCH_IDEAL is above SEARCH_FLOOR, so the clamp below is well ordered.
     let ideal = (room * 0.5).clamp(SEARCH_IDEAL, SEARCH_MAX);
     let labels = room - controls - labelled >= SEARCH_FLOOR;
-    let badges = if labels { labelled } else { icons };
+    let badge = if labels { labelled } else { icons };
     TopbarFit {
-        search: (room - controls - badges).clamp(SEARCH_MIN, ideal),
+        search: (room - controls - badge).clamp(SEARCH_MIN, ideal),
         labels,
     }
 }
@@ -277,8 +275,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
             ui.add_space(8.0);
 
-            // The badges sit at the right end but grow with their text, so
-            // measure them here, before the search field takes its share.
+            // Measure the device badge before the search field takes its share.
             let remote_now = app
                 .now_playing()
                 .filter(|now| !now.local && !app.targets_own_soloist());
@@ -297,31 +294,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 ui.painter()
                     .layout_no_wrap(label, theme::medium(12.5), palette.accent)
             });
-            let update = app.update.clone();
-            let update_galley = update.as_ref().map(|update| {
-                let label = match &app.update_download {
-                    crate::updates::DownloadState::Ready(_) => {
-                        gettext(locale, "Update ready").into_owned()
-                    }
-                    crate::updates::DownloadState::Downloading { .. } => {
-                        gettext(locale, "Downloading update…").into_owned()
-                    }
-                    _ => {
-                        // Translators: {version} is a version number such as 1.2.0.
-                        gettext(locale, "Update to {version}").replace("{version}", &update.version)
-                    }
-                };
-                ui.painter()
-                    .layout_no_wrap(label, theme::medium(12.5), palette.accent)
-            });
             // Ask once, so the bar reserves room for exactly the spinner it
             // then draws.
             let activity = app.background_activity();
             let busy = activity.is_some();
-            let badges = |labels: bool| {
-                badge_width(device_galley.as_ref(), DEVICE_BADGE_PADDING, labels)
-                    + badge_width(update_galley.as_ref(), UPDATE_BADGE_PADDING, labels)
-            };
+            let device_width =
+                |labels| badge_width(device_galley.as_ref(), DEVICE_BADGE_PADDING, labels);
             let controls = RIGHT_CONTROLS_WIDTH
                 - if !app.visualizers_available() {
                     ICON_BUTTON_SIZE + ITEM_SPACING
@@ -345,7 +323,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             // keep room for it (`least_width`).
             let lead = width - ui.available_width() + window_controls.topbar_width;
             ui.ctx().data_mut(|data| data.insert_temp(lead_id(), lead));
-            let fit = topbar_fit(search_room, controls, badges(true), badges(false));
+            let fit = topbar_fit(
+                search_room,
+                controls,
+                device_width(true),
+                device_width(false),
+            );
             let search_width = fit.search;
             let id = egui::Id::unique("global-search");
             let before = app.search.query.clone();
@@ -573,7 +556,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 if let Some(activity) = activity {
                     let hint = match activity {
                         BackgroundActivity::Library => gettext(locale, "Updating your library…"),
-                        BackgroundActivity::Updates => gettext(locale, "Checking for updates…"),
                         BackgroundActivity::Spotify => gettext(locale, "Waiting for Spotify…"),
                     };
                     theme::spinner(ui, SPINNER_SIZE, palette.secondary)
@@ -601,26 +583,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         app.actions.push(Action::ToggleDevicesPopup);
                     }
                 }
-                // A newer release. Most people never visit a releases page,
-                // so the app says so, quietly, until they do.
-                if let (Some(galley), Some(update)) = (update_galley, update)
-                    && badge(
-                        ui,
-                        &palette,
-                        Icon::Info,
-                        galley,
-                        UPDATE_BADGE_PADDING,
-                        fit.labels,
-                    )
-                    .on_hover_text(
-                        // Translators: {version} is a version number such as 1.2.0.
-                        gettext(locale, "Version {version} is available.")
-                            .replace("{version}", &update.version),
-                    )
-                    .clicked()
-                {
-                    app.actions.push(Action::ShowUpdate);
-                }
             });
         },
     );
@@ -638,10 +600,8 @@ fn capitalize(text: &str) -> String {
 mod topbar_fit_tests {
     use super::*;
 
-    // What the badges measure on a bar showing "Playing on MacBook de Luis"
-    // and "Update to 0.7.1", each including the spacing before it.
+    // Width of "Playing on MacBook de Luis", including the spacing before it.
     const DEVICE: f32 = ITEM_SPACING + 176.0;
-    const UPDATE: f32 = ITEM_SPACING + 152.0;
     // Collapsed, a badge is a square chip as tall as its text.
     const CHIP: f32 = ITEM_SPACING + 15.0 + BADGE_PADDING_Y;
 
@@ -651,13 +611,13 @@ mod topbar_fit_tests {
 
     fn right_end(room: f32, labelled: f32, icons: f32) -> f32 {
         let fit = topbar_fit(room, RIGHT_CONTROLS_WIDTH, labelled, icons);
-        let badges = if fit.labels { labelled } else { icons };
-        RIGHT_CONTROLS_WIDTH + badges - (room - fit.search)
+        let badge = if fit.labels { labelled } else { icons };
+        RIGHT_CONTROLS_WIDTH + badge - (room - fit.search)
     }
 
     #[test]
     fn a_wide_bar_keeps_the_field_it_always_had() {
-        let fit = topbar_fit(2000.0, RIGHT_CONTROLS_WIDTH, DEVICE + UPDATE, CHIP * 2.0);
+        let fit = topbar_fit(2000.0, RIGHT_CONTROLS_WIDTH, DEVICE, CHIP);
         assert_eq!(fit.search, SEARCH_MAX);
         assert!(fit.labels);
         // Half the room, as before, while half still fits.
@@ -669,16 +629,11 @@ mod topbar_fit_tests {
     fn the_right_end_never_reaches_over_the_search_field() {
         let mut room = NARROWEST_BAR;
         while room <= 2400.0 {
-            for (labelled, icons) in [
-                (0.0, 0.0),
-                (DEVICE, CHIP),
-                (UPDATE, CHIP),
-                (DEVICE + UPDATE, CHIP * 2.0),
-            ] {
+            for (labelled, icons) in [(0.0, 0.0), (DEVICE, CHIP)] {
                 let over = right_end(room, labelled, icons);
                 assert!(
                     over <= 0.0,
-                    "badges overlap the field by {over} px on a {room} px bar"
+                    "the device badge overlaps the field by {over} px on a {room} px bar"
                 );
             }
             room += 1.0;
@@ -686,40 +641,40 @@ mod topbar_fit_tests {
     }
 
     #[test]
-    fn a_right_panel_can_narrow_search_after_the_badges_collapse() {
-        let room = RIGHT_CONTROLS_WIDTH + CHIP * 2.0 + 100.0;
-        let fit = topbar_fit(room, RIGHT_CONTROLS_WIDTH, DEVICE + UPDATE, CHIP * 2.0);
+    fn a_right_panel_can_narrow_search_after_the_badge_collapses() {
+        let room = RIGHT_CONTROLS_WIDTH + CHIP + 100.0;
+        let fit = topbar_fit(room, RIGHT_CONTROLS_WIDTH, DEVICE, CHIP);
         assert!(!fit.labels);
         assert_eq!(fit.search, 100.0);
-        assert_eq!(right_end(room, DEVICE + UPDATE, CHIP * 2.0), 0.0);
+        assert_eq!(right_end(room, DEVICE, CHIP), 0.0);
     }
 
     #[test]
-    fn a_narrow_bar_trades_the_badge_labels_for_their_icons() {
+    fn a_narrow_bar_trades_the_badge_label_for_its_icon() {
         assert!(topbar_fit(1400.0, RIGHT_CONTROLS_WIDTH, DEVICE, CHIP).labels);
         // The 1080 px window of the report that started this.
-        assert!(topbar_fit(952.0, RIGHT_CONTROLS_WIDTH, DEVICE + UPDATE, CHIP * 2.0).labels);
+        assert!(topbar_fit(952.0, RIGHT_CONTROLS_WIDTH, DEVICE, CHIP).labels);
         assert!(!topbar_fit(NARROWEST_BAR, RIGHT_CONTROLS_WIDTH, DEVICE, CHIP).labels);
     }
 
     /// At the least width the panels leave it, the bar still holds the
-    /// spinner and both badges beside the narrowest field (#624).
+    /// spinner and device badge beside the narrowest field (#624).
     #[test]
     fn the_least_width_holds_every_control_beside_the_field() {
         let lead = LEAD_GUESS;
         let room = least_width_after(lead) - lead;
         let controls = RIGHT_CONTROLS_WIDTH + SPINNER_SIZE + ITEM_SPACING;
-        let fit = topbar_fit(room, controls, DEVICE + UPDATE, CHIP * 2.0);
+        let fit = topbar_fit(room, controls, DEVICE, CHIP);
         assert!(!fit.labels);
         assert_eq!(fit.search, SEARCH_MIN);
-        assert!(controls + CHIP * 2.0 + fit.search <= room);
+        assert!(controls + CHIP + fit.search <= room);
     }
 
     #[test]
     fn the_field_stays_readable_however_tight_the_bar_gets() {
         let mut room = NARROWEST_BAR;
         while room <= 2400.0 {
-            let fit = topbar_fit(room, RIGHT_CONTROLS_WIDTH, DEVICE + UPDATE, CHIP * 2.0);
+            let fit = topbar_fit(room, RIGHT_CONTROLS_WIDTH, DEVICE, CHIP);
             assert!(fit.search >= SEARCH_FLOOR, "field is {} px", fit.search);
             assert!(fit.search <= SEARCH_MAX);
             room += 1.0;
